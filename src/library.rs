@@ -1,6 +1,7 @@
 //! The open snippet collection. Every change is saved at once. If saving
 //! fails, the change is taken back so the screen always matches the file.
 
+use crate::search::Query;
 use crate::snippet::Snippet;
 use crate::storage::{Entry, SaveError, Store};
 
@@ -31,17 +32,20 @@ impl Library {
         !self.deleted.is_empty()
     }
 
-    /// Ids in display order: pinned first, then by title.
-    pub fn order(&self) -> Vec<u64> {
-        let mut order: Vec<&Entry> = self.entries.iter().collect();
-        order.sort_by_cached_key(|entry| {
-            (
-                !entry.data.pinned,
-                entry.data.title.to_lowercase(),
-                entry.id,
-            )
-        });
-        order.into_iter().map(|entry| entry.id).collect()
+    /// Ids of matching snippets in display order: title matches first, then
+    /// pinned, then by title.
+    pub fn find(&self, query: &Query) -> Vec<u64> {
+        let mut found: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let data = &entry.data;
+                let rank = query.check(data)?;
+                Some((rank, !data.pinned, data.title.to_lowercase(), entry.id))
+            })
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|(.., id)| id).collect()
     }
 
     pub fn add(&mut self, snippet: Snippet) -> Result<u64, SaveError> {
@@ -125,7 +129,7 @@ mod tests {
     fn snippet(title: &str, pinned: bool) -> Snippet {
         Snippet {
             title: title.into(),
-            text: "text".into(),
+            text: "sample".into(),
             group: String::new(),
             pinned,
         }
@@ -202,6 +206,7 @@ mod tests {
         ] {
             library.add(snippet(title, pinned)).unwrap();
         }
-        assert_eq!(library.order(), [3, 2, 1, 4]);
+        assert_eq!(library.find(&Query::new("")), [3, 2, 1, 4]);
+        assert_eq!(library.find(&Query::new("a")), [2, 1, 4, 3]);
     }
 }

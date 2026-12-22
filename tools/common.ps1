@@ -27,6 +27,11 @@ public static class Shelf {
         public UIntPtr peakWs, ws, peakPaged, paged, peakNonPaged, nonPaged, pagefile, peakPagefile, privateCommit, privateWs;
         public ulong shared;
     }
+    [DllImport("user32")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32")] public static extern bool OpenClipboard(IntPtr w);
+    [DllImport("user32")] public static extern bool CloseClipboard();
+    [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr w);
     public static IntPtr Host() { return FindWindowW("ClipboardShelf.Host", IntPtr.Zero); }
     public static IntPtr Panel() { return FindWindowW("ClipboardShelf.Panel", IntPtr.Zero); }
     [StructLayout(LayoutKind.Sequential)] struct GuiInfo { public uint cb, flags; public IntPtr active, focus, capture, menu, moveSize, caret; public Rect caretRect; }
@@ -78,6 +83,7 @@ function Assert-NotRunning {
 $WM_SETTEXT = 0xC
 $LIST = 10; $ADD = 11; $EDIT = 12; $DUPLICATE = 13; $DELETE = 14; $UNDO = 15
 $TITLE = 21; $GROUP = 23; $TEXT = 25; $PINNED = 26
+$PASTE = 16; $SEARCH = 17
 $OK = 1; $CANCEL = 2; $YES = 6; $NO = 7
 $DISMISS = 2   # Windows gives a lone OK button the number of Cancel
 function New-TestFolder {
@@ -96,3 +102,58 @@ function Read-Snippets($Folder, $File = 'snippets.json') {
     $json = [IO.File]::ReadAllText("$Folder\$File") | ConvertFrom-Json
     ,@($json.snippets | ForEach-Object { $_.data })   # the comma keeps short lists as lists
 }
+
+# Copying tests replace the clipboard, so they save its raw contents first and
+# put them back at the end. Nothing is shown or written to disk.
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class SavedClipboard {
+    [DllImport("user32")] static extern bool OpenClipboard(IntPtr w);
+    [DllImport("user32")] static extern bool CloseClipboard();
+    [DllImport("user32")] static extern bool EmptyClipboard();
+    [DllImport("user32")] static extern uint EnumClipboardFormats(uint f);
+    [DllImport("user32")] static extern IntPtr GetClipboardData(uint f);
+    [DllImport("user32")] static extern IntPtr SetClipboardData(uint f, IntPtr h);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClipboardFormatNameW(uint f, StringBuilder s, int n);
+    [DllImport("kernel32")] static extern UIntPtr GlobalSize(IntPtr h);
+    [DllImport("kernel32")] static extern IntPtr GlobalLock(IntPtr h);
+    [DllImport("kernel32")] static extern bool GlobalUnlock(IntPtr h);
+    [DllImport("kernel32")] static extern IntPtr GlobalAlloc(uint f, UIntPtr n);
+    static List<KeyValuePair<uint, byte[]>> saved;
+    static void Open() {
+        for (int i = 0; i < 50; i++) { if (OpenClipboard(IntPtr.Zero)) return; System.Threading.Thread.Sleep(40); }
+        throw new Exception("The clipboard is busy.");
+    }
+    public static void Save() {
+        var found = new List<KeyValuePair<uint, byte[]>>();
+        Open();
+        try {
+            for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f)) {
+                // Windows recreates these from the picture data that is saved.
+                if (f == 2 || f == 3 || f == 9 || f == 14) continue;
+                var name = new StringBuilder(200); GetClipboardFormatNameW(f, name, 200);
+                // Links to the program that copied; meaningless as bytes.
+                if (name.ToString() == "DataObject" || name.ToString() == "Ole Private Data") continue;
+                IntPtr h = GetClipboardData(f), p = h == IntPtr.Zero ? h : GlobalLock(h);
+                if (p == IntPtr.Zero) throw new Exception("The clipboard holds something this test cannot put back (" + f + " " + name + "). Copy some text first.");
+                var bytes = new byte[(int)GlobalSize(h)]; Marshal.Copy(p, bytes, 0, bytes.Length); GlobalUnlock(h);
+                found.Add(new KeyValuePair<uint, byte[]>(f, bytes));
+            }
+        } finally { CloseClipboard(); }
+        saved = found;
+    }
+    public static bool Restore() {
+        Open();
+        try {
+            EmptyClipboard(); bool ok = true;
+            foreach (var item in saved) {
+                IntPtr h = GlobalAlloc(2, (UIntPtr)(uint)item.Value.Length), p = GlobalLock(h);
+                Marshal.Copy(item.Value, 0, p, item.Value.Length); GlobalUnlock(h);
+                ok &= SetClipboardData(item.Key, h) != IntPtr.Zero;
+            }
+            return ok;
+        } finally { CloseClipboard(); }
+    }
+}
+'@

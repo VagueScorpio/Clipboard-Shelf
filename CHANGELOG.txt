@@ -3,12 +3,51 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.2 - Snippet storage and editing (2026-12-22)
-2. v1.1 - Keyboard focus fix (2026-12-22)
-3. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.3 - Search and pasting (2026-12-22)
+2. v1.2 - Snippet storage and editing (2026-12-22)
+3. v1.1 - Keyboard focus fix (2026-12-22)
+4. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+1. v1.3 - SEARCH AND PASTING (2026-12-22)
+-----------------------------------------
+
+WHAT CHANGED
+- Type to search titles, text and groups. Every word you type must match, in
+  any order and any letter case. Title matches come first.
+- The arrow keys and Page Up/Down choose a snippet while you type. The chosen
+  row keeps its full color, because it is the one that Enter uses.
+- In tray mode, Enter, double-click or Paste puts the snippet into the window
+  you were using. Without the tray, the app copies it and closes.
+- If Windows blocks the paste (the program runs as administrator), or the
+  window is gone, the text stays on the clipboard and a notification says so.
+- If another program holds the clipboard, the app retries, then tells you.
+- The Close button is gone from the panel. Esc and the X close it.
+
+WHY
+- Finding and pasting a snippet is what the app is for.
+
+HOW
+- While the panel is open, Windows reports which window becomes active, so
+  the app knows where to paste. It uses no keyboard hook.
+- The app waits until Shift, Ctrl, Alt, Windows and Enter are released, so
+  they cannot turn Ctrl+V into another shortcut.
+- Testing found that about 1 paste in 40 was lost. Windows clipboard history
+  opens the clipboard for a moment after each copy, and a paste in that moment
+  finds the door locked. The app now waits until the clipboard has been free
+  for a moment. After that, 150 of 150 pastes arrived.
+- tools/smoke-paste.ps1 is new. It puts your clipboard back when it is done.
+
+MEASURED (same method as v1.2)
+- Private working set at first start:         1.21 MB
+- Private working set after 100 open/close:   2.11 MB
+- Private working set after 1,200 open/close: 2.54 MB (separate run). Growth
+  slows with use. To be checked again before release.
+- CPU time over 15 idle seconds:              0 ms
+- Exe size:                                   353 KB
+
+
+2. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
 --------------------------------------------------
 
 WHAT CHANGED
@@ -46,7 +85,7 @@ MEASURED (same method as v1.0, with 200 made-up snippets)
 - Exe size:                                  344 KB
 
 
-2. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+3. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -71,7 +110,7 @@ MEASURED (same method as v1.0)
 
 
 
-3. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+4. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED

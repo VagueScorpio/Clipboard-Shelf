@@ -80,3 +80,21 @@ pub fn show_menu(host: HWND, x: i32, y: i32) {
         DestroyMenu(menu);
     }
 }
+
+/// Shows a brief notification from the tray icon.
+pub fn notify(host: HWND, text: &str) {
+    let mut data = icon_data(host);
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    copy(&mut data.szInfoTitle, APP_NAME);
+    copy(&mut data.szInfo, text);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+/// Copies text into a fixed buffer, cut to leave room for the closing zero.
+fn copy(buffer: &mut [u16], text: &str) {
+    let room = buffer.len() - 1;
+    for (slot, unit) in buffer[..room].iter_mut().zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+}
