@@ -1,0 +1,24 @@
+# User data: never commit (snippets, settings, backups, temp files, exports)
+snippets*.json
+snippets*.json.*
+settings*.json
+*.bak
+*.tmp
+*.damaged*
+*.shelf
+*export*.json
+*recovery-key*
+
+# Secrets
+.env*
+*.pem
+*.key
+*.pfx
+
+# Build output and local tooling
+/target/
+/dist/
+*.zip
+*.exe
+*.pdb
+.claude/settings.local.json
