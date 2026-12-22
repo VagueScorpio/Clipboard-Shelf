@@ -1,0 +1,60 @@
+CLIPBOARD SHELF CHANGELOG
+=========================
+
+TABLE OF CONTENTS
+-----------------
+1. v1.1 - Keyboard focus fix (2026-12-22)
+2. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+
+
+1. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+-----------------------------------------
+
+WHAT CHANGED
+- Enter works again after you switch to another window and back. Before, the
+  panel ignored it.
+- The Close button keeps its blue "default" outline when you press Tab.
+- The tray menu follows Microsoft's advice for closing cleanly.
+
+WHY
+- A hands-on test with a real mouse and keyboard found the first two problems.
+
+HOW
+- The panel remembers which control had the keyboard and hands it back, like
+  a bookmark. It also tells Windows which button Enter presses.
+- tools/smoke.ps1 has three new checks. Two of them failed on v1.0.
+
+MEASURED (same method as v1.0)
+- Private working set at first start:        1.16 MB
+- Private working set after 100 open/close:  1.45 MB (1.45 MB after the first)
+- CPU time over 15 idle seconds:             0 ms
+- Exe size:                                  224 KB
+
+
+
+2. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+----------------------------------------------------------------
+
+WHAT CHANGED
+- The app starts in one of two ways. A normal launch shows the panel and
+  exits when it closes. Launching with --tray waits by the clock.
+- The tray icon has a right-click menu. Open and Exit work. The greyed items
+  arrive in later versions. Double-click opens the panel.
+- Only one copy runs at a time. Launching again opens the running copy's panel.
+- The panel is a placeholder. It cannot store snippets yet.
+
+WHY
+- The tray, message loop and memory use are the foundation. Measuring them
+  first shows what each later feature costs.
+
+HOW
+- Rust with plain Win32 calls. The app sleeps until Windows sends it a
+  message, like a shop bell instead of a clerk checking the door.
+- The panel window is created when called and destroyed when closed.
+- --tray is a stand-in until the Settings window exists.
+
+MEASURED (Windows 11, 125% scaling, idle in the tray, no trimming)
+- Private working set at first start:        1.16 MB
+- Private working set after 100 open/close:  1.60 MB (1.59 MB after the first)
+- CPU time over 15 idle seconds:             0 ms
+- Exe size:                                  224 KB

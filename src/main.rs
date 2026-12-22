@@ -1,0 +1,42 @@
+// No console window behind the app.
+#![windows_subsystem = "windows"]
+
+mod app;
+mod args;
+mod instance;
+mod panel;
+mod tray;
+mod win;
+
+use instance::Claim;
+use std::process::ExitCode;
+use std::ptr::null_mut;
+use windows_sys::Win32::UI::Controls::{
+    ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+};
+
+fn main() -> ExitCode {
+    let mode = args::parse(std::env::args_os().skip(1));
+    let problem = match instance::claim(mode) {
+        Claim::HandedOver => return ExitCode::SUCCESS,
+        Claim::NoAnswer => {
+            "Clipboard Shelf is already running but did not answer. \
+             It may be running as administrator. Close it in Task Manager, then try again."
+        }
+        Claim::First => {
+            // Turns on the current Windows look for buttons and lists.
+            unsafe {
+                InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                    dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                    dwICC: ICC_STANDARD_CLASSES,
+                });
+            }
+            if app::run(mode) {
+                return ExitCode::SUCCESS;
+            }
+            "Windows could not start Clipboard Shelf."
+        }
+    };
+    win::show_error(null_mut(), problem);
+    ExitCode::FAILURE
+}

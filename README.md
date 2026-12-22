@@ -4,4 +4,31 @@ A small, portable Windows app that stores text snippets you choose to save and p
 
 It is not a clipboard manager. It never watches or records what you copy.
 
-Status: planning. There is no release yet.
+**Status: early development.** v1.1 has the tray icon, a placeholder panel and single-instance handling. It cannot store snippets yet. See [CHANGELOG.txt](CHANGELOG.txt).
+
+## Run
+
+- `ClipboardShelf.exe` shows the panel and exits when you close it.
+- `ClipboardShelf.exe --tray` waits by the clock. Double-click the icon to open the panel. Right-click it for the menu.
+
+It needs no installer or admin rights. The exe is not code-signed, so Windows SmartScreen may warn you the first time.
+
+## Build
+
+You need Rust and the Visual Studio C++ build tools with a Windows SDK.
+
+```powershell
+cargo build --release
+cargo test
+```
+
+Scripts in `tools` (they use the release exe):
+
+- `smoke.ps1` checks starting, handing over and exiting.
+- `measure.ps1` reads idle memory and CPU, before and after 100 open and close cycles.
+- `package.ps1` makes the delivery zip.
+- `make-icon.ps1` redraws the icon.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,82 @@
+//! The icon by the clock and its right-click menu.
+
+use crate::win::{APP_NAME, load_icon, wide};
+use std::mem::{size_of, zeroed};
+use std::ptr::null;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// Sent by Windows to the host window when the icon is used.
+pub const WM_TRAY: u32 = WM_APP + 1;
+
+pub const CMD_OPEN: u32 = 100;
+pub const CMD_ADD_CLIPBOARD: u32 = 101;
+pub const CMD_SETTINGS: u32 = 102;
+pub const CMD_PAUSE_HOTKEYS: u32 = 103;
+pub const CMD_EXIT: u32 = 104;
+
+fn icon_data(host: HWND) -> NOTIFYICONDATAW {
+    let mut data: NOTIFYICONDATAW = unsafe { zeroed() };
+    data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = host;
+    data.uID = 1;
+    data
+}
+
+pub fn add(host: HWND) {
+    unsafe {
+        let dpi = GetDpiForWindow(host);
+        let mut data = icon_data(host);
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        data.uCallbackMessage = WM_TRAY;
+        data.hIcon = load_icon(
+            GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+            GetSystemMetricsForDpi(SM_CYSMICON, dpi),
+        );
+        let tip = wide(APP_NAME);
+        data.szTip[..tip.len()].copy_from_slice(&tip);
+        // If Explorer is not ready yet, it sends TaskbarCreated later and the
+        // host window calls this again.
+        if Shell_NotifyIconW(NIM_ADD, &data) != 0 {
+            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            Shell_NotifyIconW(NIM_SETVERSION, &data);
+        }
+    }
+}
+
+pub fn remove(host: HWND) {
+    unsafe {
+        Shell_NotifyIconW(NIM_DELETE, &icon_data(host));
+    }
+}
+
+/// Shows the menu at a screen position. The choice arrives as WM_COMMAND.
+pub fn show_menu(host: HWND, x: i32, y: i32) {
+    // Greyed items are built in later phases.
+    let items = [
+        (CMD_OPEN, "&Open", true),
+        (CMD_ADD_CLIPBOARD, "&Add from clipboard", false),
+        (CMD_SETTINGS, "&Settings", false),
+        (CMD_PAUSE_HOTKEYS, "&Pause hotkeys", false),
+        (CMD_EXIT, "E&xit", true),
+    ];
+    unsafe {
+        let menu = CreatePopupMenu();
+        for (id, label, ready) in items {
+            if id == CMD_EXIT {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            }
+            let state = if ready { MF_ENABLED } else { MF_GRAYED };
+            AppendMenuW(menu, MF_STRING | state, id as usize, wide(label).as_ptr());
+        }
+        SetMenuDefaultItem(menu, CMD_OPEN, 0);
+        // Without this, the menu stays open when the user clicks elsewhere.
+        SetForegroundWindow(host);
+        TrackPopupMenuEx(menu, TPM_RIGHTBUTTON, x, y, host, null());
+        // Lets the next click on the icon open the menu again.
+        PostMessageW(host, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+    }
+}
