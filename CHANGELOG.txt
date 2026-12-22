@@ -12,7 +12,7 @@ TABLE OF CONTENTS
 
 WHAT CHANGED
 - Enter works again after you switch to another window and back. Before, the
-  panel ignored it until you pressed Tab.
+  panel ignored it.
 - The Close button keeps its blue "default" outline when you press Tab.
 - The tray menu follows Microsoft's advice for closing cleanly.
 
