@@ -3,11 +3,50 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.1 - Keyboard focus fix (2026-12-22)
-2. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.2 - Snippet storage and editing (2026-12-22)
+2. v1.1 - Keyboard focus fix (2026-12-22)
+3. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+1. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+--------------------------------------------------
+
+WHAT CHANGED
+- The panel lists your snippets. You can add, edit, duplicate and delete them.
+- Undo delete (button or Ctrl+Z) brings back deleted snippets, newest first,
+  until you close the panel.
+- Each snippet has a title, text, group and pin. Pinned snippets come first.
+  A blank title is filled from the first line of the text.
+- Snippets are saved in snippets.json beside the exe. The version before your
+  last change is kept in snippets.json.bak. Both are plain text.
+- If the file is damaged or missing, the app offers the backup. A damaged file
+  is kept under a new name, never overwritten.
+- If another program changes the file while the panel is open, the app refuses
+  to save over it and says so.
+- If the app's folder is read-only, the app asks for another folder. It keeps
+  that choice in %LOCALAPPDATA%\ClipboardShelf\folder.txt.
+
+WHY
+- Saved snippets are the core of the app, so losing one is the worst failure.
+  That is why most of this version is about saving safely.
+
+HOW
+- Each save writes a new file first, then swaps it in, like finishing a clean
+  copy before throwing away the old page.
+- Snippets are in memory only while the panel is open.
+- The list asks for text only when it draws a row and keeps no copy. The file
+  stores each snippet separately. Both prepare for encryption.
+- tools/smoke-snippets.ps1 is new. Test scripts now run a copy of the app in a
+  temporary folder, so they never touch real snippets.
+
+MEASURED (same method as v1.0, with 200 made-up snippets)
+- Private working set at first start:        1.18 MB
+- Private working set after 100 open/close:  1.98 MB (1.98 MB after 50)
+- CPU time over 15 idle seconds:             0 ms
+- Exe size:                                  344 KB
+
+
+2. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -32,7 +71,7 @@ MEASURED (same method as v1.0)
 
 
 
-2. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+3. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED
