@@ -1,8 +1,14 @@
 # Measures the release exe idle in the tray: at first start and after 100 open
-# and close cycles. It never trims the working set.
-param([int]$Cycles = 100, [int]$SettleSeconds = 5, [int]$IdleSeconds = 15)
+# and close cycles, with made-up snippets in a temporary folder. It never trims the working set.
+param([int]$Cycles = 100, [int]$SettleSeconds = 5, [int]$IdleSeconds = 15, [int]$Snippets = 200)
 . "$PSScriptRoot\common.ps1"
 Assert-NotRunning
+$folder = New-TestFolder; $Exe = "$folder\ClipboardShelf.exe"
+if ($Snippets) {
+    Write-Snippets $folder (1..$Snippets | ForEach-Object {
+        @{ title = "Sample $_"; text = "Made-up line for sample $_. " * 20; group = "Group $($_ % 7)"; pinned = ($_ % 25 -eq 0) }
+    })
+}
 $p = Start-Process $Exe '--tray' -PassThru
 $h = $p.Handle
 function Read-Now($Label) {
@@ -39,4 +45,6 @@ try {
 } finally {
     Send-Shelf ([Shelf]::Host()) $WM_COMMAND $CMD_EXIT
     if (-not $p.WaitForExit(5000)) { $p | Stop-Process -Force; 'The app had to be stopped by force.' }
+    Start-Sleep -Milliseconds 200
+    Remove-Item -Recurse -Force $folder
 }

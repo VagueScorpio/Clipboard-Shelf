@@ -3,8 +3,15 @@
 
 mod app;
 mod args;
+mod editor;
+mod folder;
+mod form;
 mod instance;
+mod library;
+mod opening;
 mod panel;
+mod snippet;
+mod storage;
 mod tray;
 mod win;
 
@@ -12,7 +19,7 @@ use instance::Claim;
 use std::process::ExitCode;
 use std::ptr::null_mut;
 use windows_sys::Win32::UI::Controls::{
-    ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
 };
 
 fn main() -> ExitCode {
@@ -28,7 +35,7 @@ fn main() -> ExitCode {
             unsafe {
                 InitCommonControlsEx(&INITCOMMONCONTROLSEX {
                     dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-                    dwICC: ICC_STANDARD_CLASSES,
+                    dwICC: ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES,
                 });
             }
             if app::run(mode) {

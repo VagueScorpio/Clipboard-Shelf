@@ -2,8 +2,9 @@
 
 use crate::args::Mode;
 use crate::instance::ACKNOWLEDGED;
-use crate::win::{instance, show_error, wide};
-use crate::{panel, tray};
+use crate::panel::Opened;
+use crate::win::{instance, is_prompting, show_error, wide};
+use crate::{editor, panel, tray};
 use std::cell::Cell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -26,16 +27,16 @@ thread_local! {
 /// Runs until the user exits. Returns false if Windows refused to start it.
 pub fn run(mode: Mode) -> bool {
     MODE.set(mode);
-    if !create_host() || !panel::register() {
+    if !create_host() || !panel::register() || !editor::register() {
         return false;
     }
     match mode {
         Mode::Tray => tray::add(HOST.get()),
-        Mode::AsNeeded => {
-            if !open_panel() {
-                return false;
-            }
-        }
+        Mode::AsNeeded => match open_panel() {
+            Opened::Yes => {}
+            Opened::Cancelled => return true,
+            Opened::Failed => return false,
+        },
     }
     message_loop();
     true
@@ -78,9 +79,12 @@ fn message_loop() {
     unsafe {
         let mut message: MSG = zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
-            let panel = panel::window();
-            // Gives the panel Tab, Enter and Esc handling.
-            if !panel.is_null() && IsDialogMessageW(panel, &message) != 0 {
+            // Gives the windows Tab, Enter and Esc handling.
+            let forms = [editor::window(), panel::window()];
+            if forms
+                .into_iter()
+                .any(|form| !form.is_null() && IsDialogMessageW(form, &message) != 0)
+            {
                 continue;
             }
             TranslateMessage(&message);
@@ -89,7 +93,7 @@ fn message_loop() {
     }
 }
 
-fn open_panel() -> bool {
+fn open_panel() -> Opened {
     let owner = match MODE.get() {
         Mode::Tray => HOST.get(),
         Mode::AsNeeded => null_mut(),
@@ -98,7 +102,11 @@ fn open_panel() -> bool {
 }
 
 fn open_panel_or_report() {
-    if !open_panel() {
+    // A question about the snippets is already on screen.
+    if is_prompting() {
+        return;
+    }
+    if matches!(open_panel(), Opened::Failed) {
         show_error(null_mut(), "Windows could not open the panel.");
     }
 }
@@ -111,10 +119,12 @@ pub fn panel_closed() {
 }
 
 fn exit() {
+    if is_prompting() || !panel::try_close() {
+        return;
+    }
     if MODE.get() == Mode::Tray {
         tray::remove(HOST.get());
     }
-    panel::close();
     unsafe { PostQuitMessage(0) };
 }
 

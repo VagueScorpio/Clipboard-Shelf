@@ -1,203 +1,384 @@
-//! The main panel. It is created when called and destroyed when closed.
+//! The main panel. It is created when called and destroyed when closed, and
+//! the snippets are in memory only while it is open.
 //!
-//! Phase 1 holds only a message and a Close button. Search and the snippet
-//! list replace them in phase 3.
+//! Search and pasting arrive in phase 3. Until then Enter opens the editor.
 
-use crate::app;
-use crate::win::{APP_NAME, instance, load_icon, wide};
-use std::cell::Cell;
-use std::mem::{size_of, zeroed};
+use crate::form::*;
+use crate::library::Library;
+use crate::opening::{open_library, report_save_error};
+use crate::snippet::Snippet;
+use crate::storage::SaveError;
+use crate::win::{APP_NAME, wide};
+use crate::{app, editor};
+use std::cell::RefCell;
+use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::HiDpi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "ClipboardShelf.Panel";
-const ID_MESSAGE: i32 = 10;
-const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+const LIST: i32 = 10;
+const ADD: i32 = 11;
+const EDIT: i32 = 12;
+const DUPLICATE: i32 = 13;
+const DELETE: i32 = 14;
+const UNDO: i32 = 15;
 
-// Sizes at 100% scaling.
-const WIDTH: i32 = 420;
-const HEIGHT: i32 = 160;
-const MARGIN: i32 = 16;
-const BUTTON_WIDTH: i32 = 88;
-const BUTTON_HEIGHT: i32 = 28;
+const BUTTONS: [(i32, &str); 5] = [
+    (ADD, "&Add"),
+    (EDIT, "&Edit"),
+    (DUPLICATE, "D&uplicate"),
+    (DELETE, "&Delete"),
+    (UNDO, "U&ndo delete"),
+];
+
+struct Open {
+    library: Library,
+    /// Ids in the order the list shows them.
+    order: Vec<u64>,
+}
 
 thread_local! {
-    static PANEL: Cell<HWND> = const { Cell::new(null_mut()) };
-    static FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
-    /// The control to return the keyboard to when the panel is active again.
-    static LAST_FOCUS: Cell<HWND> = const { Cell::new(null_mut()) };
+    static FORM: Form = const { Form::new("ClipboardShelf.Panel", (576, 380), EDIT, layout) };
+    static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
+}
+
+pub enum Opened {
+    Yes,
+    /// The user was told why, or chose to stop.
+    Cancelled,
+    Failed,
 }
 
 /// The open panel, or null.
 pub fn window() -> HWND {
-    PANEL.get()
+    FORM.with(Form::window)
 }
 
 pub fn register() -> bool {
-    let class_name = wide(CLASS);
-    unsafe {
-        let mut class: WNDCLASSW = zeroed();
-        class.lpfnWndProc = Some(window_proc);
-        class.hInstance = instance();
-        class.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        class.hbrBackground = (COLOR_WINDOW + 1) as HBRUSH;
-        class.lpszClassName = class_name.as_ptr();
-        RegisterClassW(&class) != 0
-    }
+    FORM.with(|form| form.register(Some(window_proc)))
 }
 
 /// Opens the panel, or brings the open one to the front.
 ///
 /// An owned window gets no taskbar button, so tray mode passes the host.
-pub fn open(owner: HWND) -> bool {
-    unsafe {
-        if PANEL.get().is_null() {
-            let area = work_area_at_cursor();
-            // Created hidden on the right monitor first, so its DPI is known.
-            let panel = CreateWindowExW(
-                WS_EX_CONTROLPARENT,
-                wide(CLASS).as_ptr(),
-                wide(APP_NAME).as_ptr(),
-                STYLE,
-                area.left,
-                area.top,
-                0,
-                0,
-                owner,
-                null_mut(),
-                instance(),
-                null(),
-            );
-            if panel.is_null() {
-                return false;
-            }
-            let dpi = GetDpiForWindow(panel);
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: scale(WIDTH, dpi),
-                bottom: scale(HEIGHT, dpi),
-            };
-            AdjustWindowRectExForDpi(&mut rect, STYLE, 0, WS_EX_CONTROLPARENT, dpi);
-            let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-            SetWindowPos(
-                panel,
-                null_mut(),
-                area.left + (area.right - area.left - width) / 2,
-                area.top + (area.bottom - area.top - height) / 2,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            apply_dpi(panel, dpi);
-            LAST_FOCUS.set(GetDlgItem(panel, IDCANCEL));
+pub fn open(owner: HWND) -> Opened {
+    if !window().is_null() {
+        // The editor, if it is open, sits in front of the panel.
+        unsafe { SetForegroundWindow(GetLastActivePopup(window())) };
+        return Opened::Yes;
+    }
+    let Some(library) = open_library() else {
+        return Opened::Cancelled;
+    };
+    OPEN.set(Some(Open {
+        library,
+        order: Vec::new(),
+    }));
+    let window = FORM.with(|form| form.create(APP_NAME, owner, null_mut(), LIST));
+    if window.is_null() {
+        OPEN.set(None);
+        return Opened::Failed;
+    }
+    refresh(window, None);
+    FORM.with(Form::show);
+    Opened::Yes
+}
+
+/// Closes the panel and editor. False: the user kept unsaved changes.
+pub fn try_close() -> bool {
+    if !editor::try_close() {
+        return false;
+    }
+    let window = window();
+    if !window.is_null() {
+        unsafe { DestroyWindow(window) };
+    }
+    true
+}
+
+/// Saves what the editor holds. False: not saved, and the user was told.
+pub fn store(editor: HWND, id: Option<u64>, snippet: Snippet) -> bool {
+    change(editor, |library| match id {
+        Some(id) => library.update(id, snippet).map(|()| Some(id)),
+        None => library.add(snippet).map(Some),
+    })
+}
+
+/// Makes a change, then selects the snippet it returns.
+fn change(
+    owner: HWND,
+    action: impl FnOnce(&mut Library) -> Result<Option<u64>, SaveError>,
+) -> bool {
+    // The borrow must end before any message box, which runs other messages.
+    let result = OPEN.with_borrow_mut(|open| open.as_mut().map(|open| action(&mut open.library)));
+    match result {
+        Some(Ok(select)) => {
+            refresh(window(), select);
+            true
         }
-        let panel = PANEL.get();
-        ShowWindow(panel, SW_SHOWNORMAL);
-        SetForegroundWindow(panel);
-        true
-    }
-}
-
-pub fn close() {
-    let panel = PANEL.get();
-    if !panel.is_null() {
-        unsafe { DestroyWindow(panel) };
-    }
-}
-
-fn scale(value: i32, dpi: u32) -> i32 {
-    (value * dpi as i32 + 48) / 96
-}
-
-fn work_area_at_cursor() -> RECT {
-    unsafe {
-        let mut point = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut point);
-        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
-        let mut info: MONITORINFO = zeroed();
-        info.cbSize = size_of::<MONITORINFO>() as u32;
-        GetMonitorInfoW(monitor, &mut info);
-        info.rcWork
-    }
-}
-
-fn add_control(panel: HWND, class: &str, text: &str, style: u32, id: i32) {
-    unsafe {
-        CreateWindowExW(
-            0,
-            wide(class).as_ptr(),
-            wide(text).as_ptr(),
-            WS_CHILD | WS_VISIBLE | style,
-            0,
-            0,
-            0,
-            0,
-            panel,
-            id as usize as HMENU,
-            instance(),
-            null(),
-        );
-    }
-}
-
-/// Sets the font, icons and control positions for a display scale.
-fn apply_dpi(panel: HWND, dpi: u32) {
-    unsafe {
-        let mut metrics: NONCLIENTMETRICSW = zeroed();
-        metrics.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
-        SystemParametersInfoForDpi(
-            SPI_GETNONCLIENTMETRICS,
-            metrics.cbSize,
-            &mut metrics as *mut _ as *mut _,
-            0,
-            dpi,
-        );
-        let font = CreateFontIndirectW(&metrics.lfMessageFont);
-        for id in [ID_MESSAGE, IDCANCEL] {
-            SendMessageW(GetDlgItem(panel, id), WM_SETFONT, font as usize, 1);
+        Some(Err(error)) => {
+            report_save_error(owner, &error);
+            false
         }
-        let old = FONT.replace(font);
-        if !old.is_null() {
-            DeleteObject(old);
-        }
+        None => false,
+    }
+}
 
-        for (kind, width, height) in [
-            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
-            (ICON_BIG, SM_CXICON, SM_CYICON),
+fn list(window: HWND) -> HWND {
+    unsafe { GetDlgItem(window, LIST) }
+}
+
+fn selected_row(window: HWND) -> Option<usize> {
+    let row = unsafe {
+        SendMessageW(
+            list(window),
+            LVM_GETNEXTITEM,
+            usize::MAX,
+            LVNI_SELECTED as LPARAM,
+        )
+    };
+    usize::try_from(row).ok()
+}
+
+fn selected(window: HWND) -> Option<u64> {
+    let row = selected_row(window)?;
+    OPEN.with_borrow(|open| open.as_ref()?.order.get(row).copied())
+}
+
+/// Shows the current snippets. Selects `select`, or stays at the same row.
+fn refresh(window: HWND, select: Option<u64>) {
+    let row = selected_row(window).unwrap_or(0);
+    let Some((count, row)) = OPEN.with_borrow_mut(|open| {
+        let open = open.as_mut()?;
+        open.order = open.library.order();
+        let found = select.and_then(|id| open.order.iter().position(|other| *other == id));
+        let last = open.order.len().saturating_sub(1);
+        Some((open.order.len(), found.unwrap_or(row).min(last)))
+    }) else {
+        return;
+    };
+    unsafe {
+        let list = list(window);
+        SendMessageW(list, LVM_SETITEMCOUNT, count, 0);
+        if count > 0 {
+            let mut item: LVITEMW = zeroed();
+            item.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+            item.state = item.stateMask;
+            SendMessageW(list, LVM_SETITEMSTATE, row, &item as *const _ as LPARAM);
+            SendMessageW(list, LVM_ENSUREVISIBLE, row, 0);
+        }
+        InvalidateRect(list, null(), 1);
+    }
+    update_buttons(window);
+}
+
+fn update_buttons(window: HWND) {
+    let has_selection = selected_row(window).is_some();
+    let can_undo =
+        OPEN.with_borrow(|open| open.as_ref().is_some_and(|open| open.library.can_undo()));
+    unsafe {
+        for (id, enabled) in [
+            (EDIT, has_selection),
+            (DUPLICATE, has_selection),
+            (DELETE, has_selection),
+            (UNDO, can_undo),
         ] {
-            let icon = load_icon(
-                GetSystemMetricsForDpi(width, dpi),
-                GetSystemMetricsForDpi(height, dpi),
-            );
-            SendMessageW(panel, WM_SETICON, kind as usize, icon as isize);
+            let button = GetDlgItem(window, id);
+            // A disabled button would keep the keyboard and ignore it.
+            if !enabled && GetFocus() == button {
+                SetFocus(list(window));
+            }
+            EnableWindow(button, enabled as i32);
         }
+    }
+}
 
-        let mut client: RECT = zeroed();
-        GetClientRect(panel, &mut client);
-        let margin = scale(MARGIN, dpi);
-        let (width, height) = (scale(BUTTON_WIDTH, dpi), scale(BUTTON_HEIGHT, dpi));
-        let button_top = client.bottom - margin - height;
-        MoveWindow(
-            GetDlgItem(panel, ID_MESSAGE),
-            margin,
-            margin,
-            client.right - 2 * margin,
-            button_top - 2 * margin,
-            1,
+fn run(window: HWND, command: i32) {
+    match command {
+        ADD => editor::open(window, None, Snippet::default()),
+        EDIT => {
+            let Some(id) = selected(window) else { return };
+            let snippet = OPEN.with_borrow(|open| open.as_ref()?.library.get(id).cloned());
+            if let Some(snippet) = snippet {
+                editor::open(window, Some(id), snippet);
+            }
+        }
+        DUPLICATE => {
+            if let Some(id) = selected(window) {
+                change(window, |library| library.duplicate(id));
+            }
+        }
+        DELETE => {
+            if let Some(id) = selected(window) {
+                change(window, |library| library.delete(id).map(|()| None));
+            }
+        }
+        UNDO => {
+            change(window, Library::undo_delete);
+        }
+        IDCANCEL => {
+            try_close();
+        }
+        _ => {}
+    }
+}
+
+fn add_controls(window: HWND) {
+    let style = WS_TABSTOP
+        | WS_BORDER
+        | LVS_REPORT
+        | LVS_OWNERDATA
+        | LVS_SINGLESEL
+        | LVS_SHOWSELALWAYS
+        | LVS_NOSORTHEADER;
+    let list = add_control(window, "SysListView32", "Snippets", style, 0, LIST);
+    unsafe {
+        let extended = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
+        SendMessageW(
+            list,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            extended as usize,
+            extended as LPARAM,
         );
-        MoveWindow(
-            GetDlgItem(panel, IDCANCEL),
-            client.right - margin - width,
-            button_top,
-            width,
-            height,
-            1,
-        );
+        for (index, name) in ["Title", "Group"].into_iter().enumerate() {
+            let mut name = wide(name);
+            let mut column: LVCOLUMNW = zeroed();
+            column.mask = LVCF_TEXT;
+            column.pszText = name.as_mut_ptr();
+            SendMessageW(
+                list,
+                LVM_INSERTCOLUMNW,
+                index,
+                &column as *const _ as LPARAM,
+            );
+        }
+    }
+    for (id, label) in BUTTONS {
+        let kind = if id == EDIT {
+            BS_DEFPUSHBUTTON
+        } else {
+            BS_PUSHBUTTON
+        };
+        add_control(window, "BUTTON", label, WS_TABSTOP | kind as u32, 0, id);
+    }
+    let close = WS_TABSTOP | BS_PUSHBUTTON as u32;
+    add_control(window, "BUTTON", "Close", close, 0, IDCANCEL);
+}
+
+fn layout(window: HWND, dpi: u32) {
+    let px = |value| scale(value, dpi);
+    let (width, height) = client_size(window);
+    let (margin, gap) = (px(MARGIN), px(GAP));
+    let (button_width, button_height) = (px(BUTTON_WIDTH), px(BUTTON_HEIGHT));
+    let bottom = height - margin - button_height;
+    let list_width = width - 2 * margin;
+    place(
+        window,
+        LIST,
+        margin,
+        margin,
+        list_width,
+        bottom - gap - margin,
+    );
+    let mut x = margin;
+    for (id, _) in BUTTONS {
+        place(window, id, x, bottom, button_width, button_height);
+        x += button_width + gap;
+    }
+    let close = width - margin - button_width;
+    place(window, IDCANCEL, close, bottom, button_width, button_height);
+
+    let group = px(150);
+    let title = list_width - group - px(22);
+    for (column, width) in [title, group].into_iter().enumerate() {
+        unsafe {
+            SendMessageW(
+                list(window),
+                LVM_SETCOLUMNWIDTH,
+                column,
+                width.max(0) as LPARAM,
+            )
+        };
+    }
+}
+
+/// Copies text into a buffer the list provides, cutting it to fit.
+unsafe fn fill(buffer: *mut u16, length: i32, text: &str) {
+    if buffer.is_null() || length <= 0 {
+        return;
+    }
+    let buffer = unsafe { std::slice::from_raw_parts_mut(buffer, length as usize) };
+    let mut used = 0;
+    for character in text.chars() {
+        if used + character.len_utf16() >= buffer.len() {
+            break;
+        }
+        used += character.encode_utf16(&mut buffer[used..]).len();
+    }
+    buffer[used] = 0;
+}
+
+/// The list asks for text only when it draws a row and keeps no copy.
+unsafe fn notify(window: HWND, header: *const NMHDR) -> LRESULT {
+    unsafe {
+        if (*header).idFrom != LIST as usize {
+            return 0;
+        }
+        match (*header).code {
+            LVN_GETDISPINFOW => {
+                let item = &(*(header as *const NMLVDISPINFOW)).item;
+                if item.mask & LVIF_TEXT != 0 {
+                    OPEN.with_borrow(|open| {
+                        let open = open.as_ref()?;
+                        let id = open.order.get(item.iItem as usize)?;
+                        let snippet = open.library.get(*id)?;
+                        match item.iSubItem {
+                            0 if snippet.pinned => fill(
+                                item.pszText,
+                                item.cchTextMax,
+                                &format!("★ {}", snippet.title),
+                            ),
+                            0 => fill(item.pszText, item.cchTextMax, &snippet.title),
+                            _ => fill(item.pszText, item.cchTextMax, &snippet.group),
+                        }
+                        Some(())
+                    });
+                }
+                0
+            }
+            LVN_GETEMPTYMARKUP => {
+                let markup = &mut *(header as *mut NMLVEMPTYMARKUP);
+                markup.dwFlags = EMF_CENTERED;
+                let text = "The shelf is empty. Choose Add to store your first snippet.";
+                fill(
+                    markup.szMarkup.as_mut_ptr(),
+                    markup.szMarkup.len() as i32,
+                    text,
+                );
+                1
+            }
+            LVN_ITEMCHANGED => {
+                update_buttons(window);
+                0
+            }
+            NM_DBLCLK => {
+                run(window, EDIT);
+                0
+            }
+            LVN_KEYDOWN => {
+                let key = (*(header as *const NMLVKEYDOWN)).wVKey;
+                if key == VK_DELETE {
+                    run(window, DELETE);
+                } else if key == b'Z' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
+                    run(window, UNDO);
+                }
+                0
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -207,72 +388,28 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    unsafe {
-        match message {
-            WM_CREATE => {
-                PANEL.set(window);
-                add_control(
-                    window,
-                    "STATIC",
-                    "The shelf is empty. Snippets arrive in the next version.",
-                    0,
-                    ID_MESSAGE,
-                );
-                add_control(
-                    window,
-                    "BUTTON",
-                    "Close",
-                    WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-                    IDCANCEL,
-                );
-                0
-            }
-            // The Close button, and Esc through IsDialogMessage.
-            WM_COMMAND if (wparam & 0xFFFF) as i32 == IDCANCEL => {
-                close();
-                0
-            }
-            // DefWindowProc would give the keyboard to the panel itself, which
-            // ignores it, so remember and restore the focused control.
-            WM_ACTIVATE => {
-                if (wparam & 0xFFFF) as u32 == WA_INACTIVE {
-                    let focus = GetFocus();
-                    if IsChild(window, focus) != 0 {
-                        LAST_FOCUS.set(focus);
-                    }
-                } else {
-                    SetFocus(LAST_FOCUS.get());
-                }
-                0
-            }
-            // Tells IsDialogMessage which button Enter presses.
-            DM_GETDEFID => (DC_HASDEFID << 16 | IDCANCEL as u32) as LRESULT,
-            WM_CTLCOLORSTATIC => GetSysColorBrush(COLOR_WINDOW) as LRESULT,
-            WM_DPICHANGED => {
-                let rect = &*(lparam as *const RECT);
-                SetWindowPos(
-                    window,
-                    null_mut(),
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                apply_dpi(window, (wparam & 0xFFFF) as u32);
-                0
-            }
-            WM_NCDESTROY => {
-                PANEL.set(null_mut());
-                LAST_FOCUS.set(null_mut());
-                let font = FONT.replace(null_mut());
-                if !font.is_null() {
-                    DeleteObject(font);
-                }
-                app::panel_closed();
-                0
-            }
-            _ => DefWindowProcW(window, message, wparam, lparam),
+    if let Some(result) = FORM.with(|form| form.handle(window, message, wparam, lparam)) {
+        return result;
+    }
+    match message {
+        WM_CREATE => {
+            add_controls(window);
+            0
         }
+        WM_NOTIFY => unsafe { notify(window, lparam as *const NMHDR) },
+        WM_COMMAND => {
+            run(window, (wparam & 0xFFFF) as i32);
+            0
+        }
+        WM_CLOSE => {
+            try_close();
+            0
+        }
+        WM_NCDESTROY => {
+            OPEN.set(None);
+            app::panel_closed();
+            0
+        }
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }

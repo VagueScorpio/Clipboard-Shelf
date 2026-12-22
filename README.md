@@ -4,12 +4,14 @@ A small, portable Windows app that stores text snippets you choose to save and p
 
 It is not a clipboard manager. It never watches or records what you copy.
 
-**Status: early development.** v1.1 has the tray icon, a placeholder panel and single-instance handling. It cannot store snippets yet. See [CHANGELOG.txt](CHANGELOG.txt).
+**Status: early development.** v1.2 stores snippets: add, edit, duplicate, delete and undo. Search, pasting and hotkeys come next. See [CHANGELOG.txt](CHANGELOG.txt).
 
 ## Run
 
 - `ClipboardShelf.exe` shows the panel and exits when you close it.
 - `ClipboardShelf.exe --tray` waits by the clock. Double-click the icon to open the panel. Right-click it for the menu.
+
+Snippets are saved in `snippets.json` beside the exe, with a backup in `snippets.json.bak`. Both are plain text, so keep passwords in a password manager instead.
 
 It needs no installer or admin rights. The exe is not code-signed, so Windows SmartScreen may warn you the first time.
 
@@ -25,6 +27,7 @@ cargo test
 Scripts in `tools` (they use the release exe):
 
 - `smoke.ps1` checks starting, handing over and exiting.
+- `smoke-snippets.ps1` checks adding, changing, saving and recovering snippets.
 - `measure.ps1` reads idle memory and CPU, before and after 100 open and close cycles.
 - `package.ps1` makes the delivery zip.
 - `make-icon.ps1` redraws the icon.

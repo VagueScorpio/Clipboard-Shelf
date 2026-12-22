@@ -7,6 +7,15 @@ using System.Runtime.InteropServices;
 public static class Shelf {
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, IntPtr title);
     [DllImport("user32")] public static extern bool PostMessageW(IntPtr w, uint m, IntPtr wp, IntPtr lp);
+    [DllImport("user32", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] static extern IntPtr SendText(IntPtr w, uint m, IntPtr wp, string text);
+    [DllImport("user32", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] static extern IntPtr ReadText(IntPtr w, uint m, IntPtr wp, System.Text.StringBuilder text);
+    [DllImport("user32")] public static extern bool IsWindowEnabled(IntPtr w);
+    public static void SetText(IntPtr w, string text) { SendText(w, 0xC, IntPtr.Zero, text); }
+    public static string GetText(IntPtr w) { var b = new System.Text.StringBuilder(100000); ReadText(w, 0xD, (IntPtr)b.Capacity, b); return b.ToString(); }
+    public static IntPtr Editor() { return FindWindowW("ClipboardShelf.Editor", IntPtr.Zero); }
+    [DllImport("user32", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")] static extern IntPtr FindTitled(string cls, string title);
+    public static IntPtr Picker() { return FindTitled("#32770", "Browse For Folder"); }
+    public static IntPtr Box() { return FindTitled("#32770", "Clipboard Shelf"); }
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr w);
     [DllImport("user32")] public static extern IntPtr GetWindow(IntPtr w, uint cmd);
     [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
@@ -63,4 +72,27 @@ function Send-Shelf($Window, $Message, $W = 0) {
 }
 function Assert-NotRunning {
     if ([Shelf]::Host() -ne [IntPtr]::Zero) { throw 'Clipboard Shelf is already running. Exit it first.' }
+}
+
+# Tests run a copy in a temporary folder, so they never touch real snippets.
+$WM_SETTEXT = 0xC
+$LIST = 10; $ADD = 11; $EDIT = 12; $DUPLICATE = 13; $DELETE = 14; $UNDO = 15
+$TITLE = 21; $GROUP = 23; $TEXT = 25; $PINNED = 26
+$OK = 1; $CANCEL = 2; $YES = 6; $NO = 7
+$DISMISS = 2   # Windows gives a lone OK button the number of Cancel
+function New-TestFolder {
+    $folder = Join-Path ([IO.Path]::GetTempPath()) "shelf-smoke-$([Guid]::NewGuid().ToString('N'))"
+    [void](New-Item -ItemType Directory $folder)
+    Copy-Item $Exe $folder
+    $folder
+}
+function Write-Snippets($Folder, $Snippets) {
+    $id = 0
+    $entries = @($Snippets | ForEach-Object { $id++; @{ id = $id; data = $_ } })
+    $json = @{ format = 1; snippets = $entries } | ConvertTo-Json -Depth 5
+    [IO.File]::WriteAllText("$Folder\snippets.json", $json)
+}
+function Read-Snippets($Folder, $File = 'snippets.json') {
+    $json = [IO.File]::ReadAllText("$Folder\$File") | ConvertFrom-Json
+    ,@($json.snippets | ForEach-Object { $_.data })   # the comma keeps short lists as lists
 }
