@@ -1,6 +1,6 @@
 [package]
 name = "clipboard-shelf"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Small portable Windows app that stores text snippets and pastes them on demand"
 license = "MIT"

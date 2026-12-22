@@ -18,6 +18,12 @@ try {
     $b = Start-Shelf
     Check 'Second launch exits by itself' ($b.WaitForExit(5000) -and $b.ExitCode -eq 0)
     Check 'First copy is still running' (-not $a.HasExited)
+    # Switch away and back, then use the keyboard.
+    $panel = [Shelf]::Panel(); $button = [Shelf]::GetDlgItem($panel, 2)
+    Check 'Close button has the keyboard focus' (Wait-Until { [Shelf]::Focus($panel) -eq $button } 1000)
+    foreach ($state in 0, 1) { [void][Shelf]::SendMessageW($panel, 6, [IntPtr]$state, [IntPtr]::Zero) }
+    Check 'Focus returns after switching away and back' ([Shelf]::Focus($panel) -eq $button)
+    Check 'Enter has a default button' ([Shelf]::SendMessageW($panel, 0x400, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64() -eq 0x534B0002)
     Send-Shelf ([Shelf]::Panel()) 0x100 0x1B   # Esc key down
     Check 'Esc closes the panel and nothing stays running' ($a.WaitForExit(5000) -and $a.ExitCode -eq 0)
 

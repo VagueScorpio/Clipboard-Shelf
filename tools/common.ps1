@@ -20,6 +20,14 @@ public static class Shelf {
     }
     public static IntPtr Host() { return FindWindowW("ClipboardShelf.Host", IntPtr.Zero); }
     public static IntPtr Panel() { return FindWindowW("ClipboardShelf.Panel", IntPtr.Zero); }
+    [StructLayout(LayoutKind.Sequential)] struct GuiInfo { public uint cb, flags; public IntPtr active, focus, capture, menu, moveSize, caret; public Rect caretRect; }
+    [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
+    [DllImport("user32")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
+    [DllImport("user32")] public static extern IntPtr SendMessageW(IntPtr w, uint m, IntPtr wp, IntPtr lp);
+    public static IntPtr Focus(IntPtr window) {
+        uint pid; var i = new GuiInfo(); i.cb = (uint)Marshal.SizeOf(i);
+        return GetGUIThreadInfo(GetWindowThreadProcessId(window, out pid), ref i) ? i.focus : IntPtr.Zero;
+    }
     [StructLayout(LayoutKind.Sequential)] struct IconId { public uint cb; public IntPtr hwnd; public uint id; public Guid guid; }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int l, t, r, b; }
     [DllImport("shell32")] static extern int Shell_NotifyIconGetRect(ref IconId id, out Rect r);

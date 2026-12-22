@@ -4,7 +4,7 @@ A small, portable Windows app that stores text snippets you choose to save and p
 
 It is not a clipboard manager. It never watches or records what you copy.
 
-**Status: early development.** v1.0 has the tray icon, a placeholder panel and single-instance handling. It cannot store snippets yet. See [CHANGELOG.txt](CHANGELOG.txt).
+**Status: early development.** v1.1 has the tray icon, a placeholder panel and single-instance handling. It cannot store snippets yet. See [CHANGELOG.txt](CHANGELOG.txt).
 
 ## Run
 

@@ -11,7 +11,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "ClipboardShelf.Panel";
@@ -28,6 +28,8 @@ const BUTTON_HEIGHT: i32 = 28;
 thread_local! {
     static PANEL: Cell<HWND> = const { Cell::new(null_mut()) };
     static FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
+    /// The control to return the keyboard to when the panel is active again.
+    static LAST_FOCUS: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 /// The open panel, or null.
@@ -92,11 +94,11 @@ pub fn open(owner: HWND) -> bool {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             apply_dpi(panel, dpi);
+            LAST_FOCUS.set(GetDlgItem(panel, IDCANCEL));
         }
         let panel = PANEL.get();
         ShowWindow(panel, SW_SHOWNORMAL);
         SetForegroundWindow(panel);
-        SetFocus(GetDlgItem(panel, IDCANCEL));
         true
     }
 }
@@ -230,6 +232,21 @@ unsafe extern "system" fn window_proc(
                 close();
                 0
             }
+            // DefWindowProc would give the keyboard to the panel itself, which
+            // ignores it, so remember and restore the focused control.
+            WM_ACTIVATE => {
+                if (wparam & 0xFFFF) as u32 == WA_INACTIVE {
+                    let focus = GetFocus();
+                    if IsChild(window, focus) != 0 {
+                        LAST_FOCUS.set(focus);
+                    }
+                } else {
+                    SetFocus(LAST_FOCUS.get());
+                }
+                0
+            }
+            // Tells IsDialogMessage which button Enter presses.
+            DM_GETDEFID => (DC_HASDEFID << 16 | IDCANCEL as u32) as LRESULT,
             WM_CTLCOLORSTATIC => GetSysColorBrush(COLOR_WINDOW) as LRESULT,
             WM_DPICHANGED => {
                 let rect = &*(lparam as *const RECT);
@@ -247,6 +264,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_NCDESTROY => {
                 PANEL.set(null_mut());
+                LAST_FOCUS.set(null_mut());
                 let font = FONT.replace(null_mut());
                 if !font.is_null() {
                     DeleteObject(font);

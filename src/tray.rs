@@ -75,6 +75,8 @@ pub fn show_menu(host: HWND, x: i32, y: i32) {
         // Without this, the menu stays open when the user clicks elsewhere.
         SetForegroundWindow(host);
         TrackPopupMenuEx(menu, TPM_RIGHTBUTTON, x, y, host, null());
+        // Lets the next click on the icon open the menu again.
+        PostMessageW(host, WM_NULL, 0, 0);
         DestroyMenu(menu);
     }
 }
