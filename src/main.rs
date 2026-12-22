@@ -3,6 +3,7 @@
 
 mod app;
 mod args;
+mod clipboard;
 mod editor;
 mod folder;
 mod form;
@@ -10,6 +11,8 @@ mod instance;
 mod library;
 mod opening;
 mod panel;
+mod paste;
+mod search;
 mod snippet;
 mod storage;
 mod tray;

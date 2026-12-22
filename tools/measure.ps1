@@ -31,7 +31,7 @@ try {
         Start-Sleep -Milliseconds 30   # let it paint
         Send-Shelf ([Shelf]::Panel()) $WM_CLOSE
         if (-not (Wait-Until { Test-PanelGone })) { throw "Cycle ${i}: panel did not close" }
-        if ($i -in 1, 10, 50) { Start-Sleep 1; $rows += Read-Now "After $i" }
+        if ($i -in 1, 10, 50, 100, 200, 300, 400 -and $i -ne $Cycles) { Start-Sleep 1; $rows += Read-Now "After $i" }
     }
     Start-Sleep $SettleSeconds
     $rows += Read-Now "After $Cycles"

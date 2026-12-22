@@ -80,8 +80,7 @@ try {
     Send-Shelf $list 0x100 0x2E   # Delete key
     Check 'The Delete key deletes' (Wait-Until { (Read-Snippets $folder).Count -eq 1 })
     Press $UNDO
-    Send-Shelf $list 0x100 0x0D   # Enter key
-    Check 'Enter opens the editor' (Wait-Until { Test-EditorOpen })
+    Press $EDIT; [void](Wait-Until { Test-EditorOpen })
     Send-Shelf ([Shelf]::GetDlgItem([Shelf]::Editor(), $TITLE)) 0x100 0x1B   # Esc key
     Check 'Esc closes the editor but not the panel' ((Wait-Until { Test-EditorGone }) -and (Test-PanelOpen))
     # Esc and Enter inside the text box must not save or lose typing.

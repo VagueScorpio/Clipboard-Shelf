@@ -4,7 +4,7 @@ use crate::args::Mode;
 use crate::instance::ACKNOWLEDGED;
 use crate::panel::Opened;
 use crate::win::{instance, is_prompting, show_error, wide};
-use crate::{editor, panel, tray};
+use crate::{editor, panel, paste, tray};
 use std::cell::Cell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -80,6 +80,9 @@ fn message_loop() {
         let mut message: MSG = zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             // Gives the windows Tab, Enter and Esc handling.
+            if panel::pretranslate(&message) {
+                continue;
+            }
             let forms = [editor::window(), panel::window()];
             if forms
                 .into_iter()
@@ -91,6 +94,14 @@ fn message_loop() {
             DispatchMessageW(&message);
         }
     }
+}
+
+pub fn host() -> HWND {
+    HOST.get()
+}
+
+pub fn is_tray_mode() -> bool {
+    MODE.get() == Mode::Tray
 }
 
 fn open_panel() -> Opened {
@@ -163,6 +174,10 @@ unsafe extern "system" fn host_proc(
                 tray::CMD_EXIT => exit(),
                 _ => {}
             }
+            0
+        }
+        WM_TIMER if wparam == paste::TIMER => {
+            paste::step();
             0
         }
         _ if message == TASKBAR_CREATED.get() && message != 0 => {
