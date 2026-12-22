@@ -53,13 +53,13 @@ pub fn remove(host: HWND) {
 }
 
 /// Shows the menu at a screen position. The choice arrives as WM_COMMAND.
-pub fn show_menu(host: HWND, x: i32, y: i32) {
-    // Greyed items are built in later phases.
+pub fn show_menu(host: HWND, x: i32, y: i32, hotkeys_paused: bool) {
+    // The greyed item is built in the next phase.
     let items = [
         (CMD_OPEN, "&Open", true),
         (CMD_ADD_CLIPBOARD, "&Add from clipboard", false),
-        (CMD_SETTINGS, "&Settings", false),
-        (CMD_PAUSE_HOTKEYS, "&Pause hotkeys", false),
+        (CMD_SETTINGS, "&Settings", true),
+        (CMD_PAUSE_HOTKEYS, "&Pause hotkeys", true),
         (CMD_EXIT, "E&xit", true),
     ];
     unsafe {
@@ -70,6 +70,9 @@ pub fn show_menu(host: HWND, x: i32, y: i32) {
             }
             let state = if ready { MF_ENABLED } else { MF_GRAYED };
             AppendMenuW(menu, MF_STRING | state, id as usize, wide(label).as_ptr());
+        }
+        if hotkeys_paused {
+            CheckMenuItem(menu, CMD_PAUSE_HOTKEYS, MF_CHECKED);
         }
         SetMenuDefaultItem(menu, CMD_OPEN, 0);
         // Without this, the menu stays open when the user clicks elsewhere.

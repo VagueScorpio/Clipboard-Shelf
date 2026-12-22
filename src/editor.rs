@@ -2,9 +2,10 @@
 //! it is open.
 
 use crate::form::*;
-use crate::panel;
+use crate::settings::Keys;
 use crate::snippet::{Snippet, for_text_box, from_text_box, title_from};
 use crate::win::{ask, get_text, set_text, show_error, wide};
+use crate::{hotkeys, keybox, panel};
 use std::cell::RefCell;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::UI::Controls::*;
@@ -18,15 +19,19 @@ const GROUP: i32 = 23;
 const TEXT_LABEL: i32 = 24;
 const TEXT: i32 = 25;
 const PINNED: i32 = 26;
+const HOTKEY_LABEL: i32 = 27;
+const HOTKEY: i32 = 28;
+const HOTKEY_HINT: i32 = 29;
 
 struct Editing {
     /// None while adding.
     id: Option<u64>,
     original: Snippet,
+    hotkey: Keys,
 }
 
 thread_local! {
-    static FORM: Form = const { Form::new("ClipboardShelf.Editor", (480, 380), IDOK, layout) };
+    static FORM: Form = const { Form::new("ClipboardShelf.Editor", (480, 411), IDOK, layout) };
     static EDITING: RefCell<Option<Editing>> = const { RefCell::new(None) };
 }
 
@@ -38,7 +43,7 @@ pub fn register() -> bool {
     FORM.with(|form| form.register(Some(window_proc)))
 }
 
-pub fn open(owner: HWND, id: Option<u64>, original: Snippet) {
+pub fn open(owner: HWND, id: Option<u64>, original: Snippet, hotkey: Keys) {
     let title = if id.is_some() {
         "Edit snippet"
     } else {
@@ -64,8 +69,24 @@ pub fn open(owner: HWND, id: Option<u64>, original: Snippet) {
         );
         EnableWindow(owner, 0);
     }
-    EDITING.set(Some(Editing { id, original }));
+    keybox::set(window, HOTKEY, hotkey);
+    EDITING.set(Some(Editing {
+        id,
+        original,
+        hotkey,
+    }));
     FORM.with(Form::show);
+}
+
+/// Fills the hotkey box. True: the message is used up.
+pub fn pretranslate(message: &MSG) -> bool {
+    let window = window();
+    !window.is_null()
+        && unsafe { IsChild(window, message.hwnd) } != 0
+        && keybox::pretranslate(message, |_, combo| {
+            let id = EDITING.with_borrow(|editing| editing.as_ref()?.id);
+            panel::action_using(combo).or_else(|| panel::snippet_using(combo, id))
+        })
 }
 
 /// Closes the editor, asking first if there are changes. False: still open.
@@ -83,16 +104,8 @@ pub fn try_close() -> bool {
     {
         return false;
     }
-    close(window);
+    FORM.with(Form::close_over_owner);
     true
-}
-
-fn close(window: HWND) {
-    unsafe {
-        // Enabled first, so Windows makes the panel active again.
-        EnableWindow(GetWindow(window, GW_OWNER), 1);
-        DestroyWindow(window);
-    }
 }
 
 fn field(window: HWND, id: i32) -> String {
@@ -110,6 +123,7 @@ fn is_changed(window: HWND) -> bool {
             field(window, TITLE) != original.title
                 || field(window, GROUP) != original.group
                 || is_pinned(window) != original.pinned
+                || keybox::get(window, HOTKEY) != editing.hotkey
                 || field(window, TEXT) != for_text_box(&original.text)
         })
     })
@@ -142,8 +156,8 @@ fn save(window: HWND) {
         pinned: is_pinned(window),
     };
     // On failure the editor stays open, so no typing is lost.
-    if panel::store(window, id, snippet) {
-        close(window);
+    if panel::store(window, id, snippet, keybox::get(window, HOTKEY)) {
+        FORM.with(Form::close_over_owner);
     }
 }
 
@@ -158,6 +172,10 @@ fn add_controls(window: HWND) {
     let title = add_control(window, "EDIT", "", edit, 0, TITLE);
     add_control(window, "STATIC", "&Group", 0, 0, GROUP_LABEL);
     let group = add_control(window, "EDIT", "", edit, 0, GROUP);
+    add_control(window, "STATIC", "&Hotkey", 0, 0, HOTKEY_LABEL);
+    keybox::add(window, HOTKEY);
+    let hint = "Click and press keys. Works in tray mode.";
+    add_control(window, "STATIC", hint, 0, 0, HOTKEY_HINT);
     add_control(window, "STATIC", "Te&xt", 0, 0, TEXT_LABEL);
     let body = add_control(window, "EDIT", "", text, 0, TEXT);
     let check = WS_TABSTOP | BS_AUTOCHECKBOX as u32;
@@ -189,6 +207,19 @@ fn layout(window: HWND, dpi: u32) {
         place(window, id, left, y, wide, row);
         y += row + gap;
     }
+    let box_width = px(150);
+    place(window, HOTKEY_LABEL, margin, y + nudge, label, row - nudge);
+    place(window, HOTKEY, left, y, box_width, row);
+    let hint = left + box_width + gap;
+    place(
+        window,
+        HOTKEY_HINT,
+        hint,
+        y + nudge,
+        width - margin - hint,
+        row - nudge,
+    );
+    y += row + gap;
     let (button_width, button_height) = (px(BUTTON_WIDTH), px(BUTTON_HEIGHT));
     let bottom = height - margin - button_height;
     place(window, TEXT_LABEL, margin, y + nudge, label, row - nudge);
@@ -230,6 +261,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_COMMAND => {
             match (wparam & 0xFFFF) as i32 {
+                HOTKEY => keybox::focus_changed((wparam >> 16) as u32),
                 IDOK => save(window),
                 IDCANCEL => {
                     try_close();
@@ -244,6 +276,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_NCDESTROY => {
             EDITING.set(None);
+            hotkeys::suspend(false);
             0
         }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },

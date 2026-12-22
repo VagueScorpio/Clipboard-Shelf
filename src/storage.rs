@@ -3,14 +3,17 @@
 //! # File format
 //!
 //! ```json
-//! { "format": 1, "snippets": [ { "id": 1, "data": { "title": "..." } } ] }
+//! { "format": 2, "settings": {}, "snippets": [ { "id": 1, "data": {} } ] }
 //! ```
 //!
 //! Each entry keeps its `id` outside `data` so that encryption (phase 6) can
 //! seal entries one at a time. An encrypted file will use a higher `format`,
 //! add a `vault` object (Argon2id settings plus the data key wrapped by the
 //! password and by the recovery key) and replace each `data` object with a
-//! `sealed` string. Hotkeys needed before unlocking will sit beside `id`.
+//! `sealed` string. Settings and each snippet's `hotkey` stay readable, because they
+//! are needed before unlocking.
+//!
+//! Format 1 (v1.2 and v1.3) had no settings or hotkeys. It is still read.
 //!
 //! Any change to the format raises the number. This version refuses files with
 //! a higher number instead of dropping what it does not understand.
@@ -21,6 +24,8 @@
 //! backup, then the temporary file replaces the current one. A crash at any
 //! point leaves a complete current file.
 
+use crate::combo::Combo;
+use crate::settings::Settings;
 use crate::snippet::Snippet;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -29,7 +34,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 pub const FILE: &str = "snippets.json";
 pub const BACKUP: &str = "snippets.json.bak";
 const TEMPORARY: &str = "snippets.json.tmp";
@@ -39,12 +44,16 @@ const BACKUP_TEMPORARY: &str = "snippets.json.bak.tmp";
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub id: u64,
+    /// Pastes this snippet from any program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<Combo>,
     pub data: Snippet,
 }
 
 #[derive(Serialize)]
 struct FileOut<'a> {
     format: u32,
+    settings: &'a Settings,
     snippets: &'a [Entry],
 }
 
@@ -53,7 +62,16 @@ struct FileOut<'a> {
 struct FileIn {
     #[serde(rename = "format")]
     _format: u32,
+    #[serde(default)]
+    settings: Settings,
     snippets: Vec<Entry>,
+}
+
+/// Everything the file holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contents {
+    pub settings: Settings,
+    pub entries: Vec<Entry>,
 }
 
 #[derive(Deserialize)]
@@ -99,7 +117,7 @@ fn fingerprint(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-fn parse(bytes: &[u8]) -> Result<Vec<Entry>, LoadError> {
+fn parse(bytes: &[u8]) -> Result<Contents, LoadError> {
     let damaged = |error: serde_json::Error| LoadError::Damaged(error.to_string());
     // Notepad may add a byte order mark.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
@@ -113,10 +131,13 @@ fn parse(bytes: &[u8]) -> Result<Vec<Entry>, LoadError> {
     if ids.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(LoadError::Damaged("two snippets share one id".into()));
     }
-    Ok(file.snippets)
+    Ok(Contents {
+        settings: file.settings,
+        entries: file.snippets,
+    })
 }
 
-fn read(path: &Path) -> Result<(Vec<Entry>, u64), LoadError> {
+fn read(path: &Path) -> Result<(Contents, u64), LoadError> {
     let bytes = fs::read(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => LoadError::Missing,
         _ => LoadError::Unreadable(error),
@@ -160,16 +181,16 @@ impl Store {
         self.folder.join(FILE)
     }
 
-    pub fn load(&mut self) -> Result<Vec<Entry>, LoadError> {
+    pub fn load(&mut self) -> Result<Contents, LoadError> {
         self.seen = None;
-        let (entries, seen) = read(&self.path())?;
+        let (contents, seen) = read(&self.path())?;
         self.seen = Some(seen);
-        Ok(entries)
+        Ok(contents)
     }
 
     /// Reads the backup without changing anything.
-    pub fn read_backup(&self) -> Result<Vec<Entry>, LoadError> {
-        read(&self.folder.join(BACKUP)).map(|(entries, _)| entries)
+    pub fn read_backup(&self) -> Result<Contents, LoadError> {
+        read(&self.folder.join(BACKUP)).map(|(contents, _)| contents)
     }
 
     /// Renames a file out of the way, so that nothing overwrites it.
@@ -195,7 +216,7 @@ impl Store {
         unreachable!()
     }
 
-    pub fn save(&mut self, entries: &[Entry]) -> Result<(), SaveError> {
+    pub fn save(&mut self, contents: &Contents) -> Result<(), SaveError> {
         let current = match fs::read(self.path()) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -207,7 +228,8 @@ impl Store {
 
         let mut bytes = serde_json::to_vec_pretty(&FileOut {
             format: FORMAT,
-            snippets: entries,
+            settings: &contents.settings,
+            snippets: &contents.entries,
         })
         .map_err(io::Error::from)?;
         bytes.push(b'\n');
@@ -261,9 +283,17 @@ pub mod tests {
         }
     }
 
+    fn with(entries: &[Entry]) -> Contents {
+        Contents {
+            settings: Settings::default(),
+            entries: entries.to_vec(),
+        }
+    }
+
     pub fn entry(id: u64, text: &str) -> Entry {
         Entry {
             id,
+            hotkey: None,
             data: Snippet {
                 title: format!("Title {id}"),
                 text: text.into(),
@@ -284,8 +314,8 @@ pub mod tests {
             "",
         ];
         let entries: Vec<Entry> = (1..).zip(texts).map(|(id, text)| entry(id, text)).collect();
-        Store::new(folder.0.clone()).save(&entries).unwrap();
-        assert_eq!(Store::new(folder.0.clone()).load().unwrap(), entries);
+        Store::new(folder.0.clone()).save(&with(&entries)).unwrap();
+        assert_eq!(Store::new(folder.0.clone()).load().unwrap(), with(&entries));
     }
 
     #[test]
@@ -293,7 +323,7 @@ pub mod tests {
         let folder = TestFolder::new();
         let mut store = Store::new(folder.0.clone());
         assert!(matches!(store.load(), Err(LoadError::Missing)));
-        store.save(&[entry(1, "a")]).unwrap();
+        store.save(&with(&[entry(1, "a")])).unwrap();
         assert!(!folder.0.join(BACKUP).exists());
     }
 
@@ -301,11 +331,11 @@ pub mod tests {
     fn backup_holds_the_previous_save() {
         let folder = TestFolder::new();
         let mut store = Store::new(folder.0.clone());
-        store.save(&[entry(1, "first")]).unwrap();
-        store.save(&[entry(1, "second")]).unwrap();
-        store.save(&[entry(1, "third")]).unwrap();
-        assert_eq!(store.read_backup().unwrap(), [entry(1, "second")]);
-        assert_eq!(store.load().unwrap(), [entry(1, "third")]);
+        store.save(&with(&[entry(1, "first")])).unwrap();
+        store.save(&with(&[entry(1, "second")])).unwrap();
+        store.save(&with(&[entry(1, "third")])).unwrap();
+        assert_eq!(store.read_backup().unwrap(), with(&[entry(1, "second")]));
+        assert_eq!(store.load().unwrap(), with(&[entry(1, "third")]));
         let mut left: Vec<_> = fs::read_dir(&folder.0)
             .unwrap()
             .map(|file| file.unwrap().file_name().into_string().unwrap())
@@ -333,7 +363,7 @@ pub mod tests {
             let mut store = Store::new(folder.0.clone());
             assert!(matches!(store.load(), Err(LoadError::Damaged(_))), "{bad}");
             assert!(matches!(
-                store.save(&[entry(1, "new")]),
+                store.save(&with(&[entry(1, "new")])),
                 Err(SaveError::ChangedOutside)
             ));
             assert_eq!(folder.read(FILE), bad);
@@ -341,8 +371,23 @@ pub mod tests {
     }
 
     #[test]
+    fn settings_and_hotkeys_survive_and_old_files_get_defaults() {
+        let folder = TestFolder::new();
+        let mut contents = with(&[entry(1, "a")]);
+        contents.settings.stay_in_tray = true;
+        contents.settings.keys.open = None;
+        contents.entries[0].hotkey = Combo::try_from("Ctrl+Alt+1".to_owned()).ok();
+        let mut store = Store::new(folder.0.clone());
+        store.save(&contents).unwrap();
+        assert_eq!(store.load().unwrap(), contents);
+        assert!(contents.entries[0].hotkey.is_some());
+        let old = parse(br#"{"format":1,"snippets":[]}"#).unwrap();
+        assert_eq!(old, Contents::default());
+    }
+
+    #[test]
     fn newer_format_is_refused() {
-        let text = br#"{"format":2,"vault":{},"snippets":[{"id":1,"sealed":"x"}]}"#;
+        let text = br#"{"format":3,"vault":{},"snippets":[{"id":1,"sealed":"x"}]}"#;
         assert!(matches!(parse(text), Err(LoadError::Newer)));
     }
 
@@ -355,17 +400,17 @@ pub mod tests {
     fn outside_changes_block_saving() {
         let folder = TestFolder::new();
         let mut store = Store::new(folder.0.clone());
-        store.save(&[entry(1, "mine")]).unwrap();
+        store.save(&with(&[entry(1, "mine")])).unwrap();
         let mut other = Store::new(folder.0.clone());
         other.load().unwrap();
-        other.save(&[entry(1, "theirs")]).unwrap();
+        other.save(&with(&[entry(1, "theirs")])).unwrap();
         assert!(matches!(
-            store.save(&[entry(1, "mine again")]),
+            store.save(&with(&[entry(1, "mine again")])),
             Err(SaveError::ChangedOutside)
         ));
         fs::remove_file(folder.0.join(FILE)).unwrap();
         assert!(matches!(
-            store.save(&[entry(1, "mine again")]),
+            store.save(&with(&[entry(1, "mine again")])),
             Err(SaveError::ChangedOutside)
         ));
     }
@@ -386,34 +431,34 @@ pub mod tests {
             folder.read("snippets.damaged-20260102-030405-2.json"),
             "bad 2"
         );
-        store.save(&[entry(1, "fresh")]).unwrap();
+        store.save(&with(&[entry(1, "fresh")])).unwrap();
     }
 
     #[test]
     fn interrupted_save_leaves_the_old_file() {
         let folder = TestFolder::new();
         let mut store = Store::new(folder.0.clone());
-        store.save(&[entry(1, "safe")]).unwrap();
+        store.save(&with(&[entry(1, "safe")])).unwrap();
         // A crash can leave half-written temporary files behind.
         folder.write(TEMPORARY, "{\"format\":1,\"snip");
         folder.write(BACKUP_TEMPORARY, "{");
-        assert_eq!(store.load().unwrap(), [entry(1, "safe")]);
-        store.save(&[entry(1, "after")]).unwrap();
-        assert_eq!(store.load().unwrap(), [entry(1, "after")]);
+        assert_eq!(store.load().unwrap(), with(&[entry(1, "safe")]));
+        store.save(&with(&[entry(1, "after")])).unwrap();
+        assert_eq!(store.load().unwrap(), with(&[entry(1, "after")]));
     }
 
     #[test]
     fn failed_save_leaves_the_old_file() {
         let folder = TestFolder::new();
         let mut store = Store::new(folder.0.clone());
-        store.save(&[entry(1, "safe")]).unwrap();
+        store.save(&with(&[entry(1, "safe")])).unwrap();
         // A folder in the way makes the temporary file impossible to create.
         fs::create_dir(folder.0.join(TEMPORARY)).unwrap();
         assert!(matches!(
-            store.save(&[entry(1, "lost")]),
+            store.save(&with(&[entry(1, "lost")])),
             Err(SaveError::Io(_))
         ));
-        assert_eq!(store.load().unwrap(), [entry(1, "safe")]);
+        assert_eq!(store.load().unwrap(), with(&[entry(1, "safe")]));
     }
 
     #[test]

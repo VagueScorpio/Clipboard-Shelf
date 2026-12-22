@@ -2,7 +2,7 @@
 
 use crate::folder;
 use crate::library::Library;
-use crate::storage::{BACKUP, Entry, FILE, LoadError, SaveError, Store};
+use crate::storage::{BACKUP, Contents, FILE, LoadError, SaveError, Store};
 use crate::win::{ask, show_error};
 use std::mem::zeroed;
 use std::ptr::null_mut;
@@ -10,14 +10,25 @@ use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+/// Reads the file without asking or changing anything. None: it needs the user.
+pub fn peek() -> Option<Contents> {
+    let mut store = Store::new(folder::find_quietly()?);
+    match store.load() {
+        Ok(contents) => Some(contents),
+        // A new shelf, unless a backup shows that a file was lost.
+        Err(LoadError::Missing) if store.read_backup().is_err() => Some(Contents::default()),
+        Err(_) => None,
+    }
+}
+
 /// Returns None if the user cancels or nothing safe can be done.
 pub fn open_library() -> Option<Library> {
     let mut store = Store::new(folder::find()?);
     match store.load() {
-        Ok(entries) => Some(Library::new(store, entries)),
+        Ok(contents) => Some(Library::new(store, contents)),
         Err(LoadError::Missing) => match store.read_backup() {
-            Ok(entries) => recover(store, "snippets.json is missing.", entries),
-            Err(_) => Some(Library::new(store, Vec::new())),
+            Ok(contents) => recover(store, "snippets.json is missing.", contents),
+            Err(_) => Some(Library::new(store, Contents::default())),
         },
         Err(LoadError::Newer) => {
             show_error(
@@ -43,15 +54,15 @@ pub fn open_library() -> Option<Library> {
         Err(LoadError::Damaged(reason)) => {
             let problem = format!("snippets.json is damaged and can't be read.\n({reason})");
             match store.read_backup() {
-                Ok(entries) => recover(store, &problem, entries),
+                Ok(contents) => recover(store, &problem, contents),
                 Err(_) => start_empty(store, &problem),
             }
         }
     }
 }
 
-fn recover(mut store: Store, problem: &str, entries: Vec<Entry>) -> Option<Library> {
-    let count = match entries.len() {
+fn recover(mut store: Store, problem: &str, contents: Contents) -> Option<Library> {
+    let count = match contents.entries.len() {
         1 => "1 snippet".to_owned(),
         count => format!("{count} snippets"),
     };
@@ -67,11 +78,11 @@ fn recover(mut store: Store, problem: &str, entries: Vec<Entry>) -> Option<Libra
     if store.path().exists() && !set_aside(&mut store) {
         return None;
     }
-    if let Err(error) = store.save(&entries) {
+    if let Err(error) = store.save(&contents) {
         report_save_error(null_mut(), &error);
         return None;
     }
-    Some(Library::new(store, entries))
+    Some(Library::new(store, contents))
 }
 
 fn start_empty(mut store: Store, problem: &str) -> Option<Library> {
@@ -90,7 +101,7 @@ fn start_empty(mut store: Store, problem: &str) -> Option<Library> {
     {
         return None;
     }
-    Some(Library::new(store, Vec::new()))
+    Some(Library::new(store, Contents::default()))
 }
 
 fn set_aside(store: &mut Store) -> bool {

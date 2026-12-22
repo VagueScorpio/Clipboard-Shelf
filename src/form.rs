@@ -1,4 +1,4 @@
-//! What the panel and the editor share: scaling, fonts, icons and keyboard
+//! What the windows share: scaling, fonts, icons and keyboard
 //! focus for a plain window that behaves like a dialog.
 
 use crate::win::{instance, load_icon, wide};
@@ -8,7 +8,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, SetActiveWindow, SetFocus,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN;
@@ -131,7 +133,23 @@ impl Form {
         }
     }
 
-    /// Handles the messages both windows treat alike.
+    /// Closes a window that disabled its owner while it was open.
+    pub fn close_over_owner(&self) {
+        let window = self.window.get();
+        unsafe {
+            let owner = GetWindow(window, GW_OWNER);
+            EnableWindow(owner, 1);
+            // Windows usually activates the owner by itself, but after a message
+            // box it can pick another program instead. Skipped if the
+            // user is working in another program now.
+            if GetForegroundWindow() == window {
+                SetActiveWindow(owner);
+            }
+            DestroyWindow(window);
+        }
+    }
+
+    /// Handles the messages all windows treat alike.
     pub fn handle(
         &self,
         window: HWND,

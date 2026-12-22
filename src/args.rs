@@ -1,6 +1,7 @@
 //! Command-line options.
 
-/// How the app runs. Until Settings exist, `--tray` selects tray mode.
+/// How the app runs. `--tray` starts it in the tray without a panel, as Start
+/// with Windows does. Otherwise Settings decide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Show the panel, then exit when it closes.

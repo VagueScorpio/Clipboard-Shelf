@@ -5,7 +5,8 @@
 //! runs only during a paste.
 
 use crate::{app, clipboard, panel, tray};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::io;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
@@ -18,6 +19,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const TIMER: usize = 1;
+pub const RESTORE_TIMER: usize = 2;
+/// Windows never says when a program has read the clipboard, so allow it this
+/// long before the earlier text goes back.
+const RESTORE_MS: u32 = 1000;
 const STEP_MS: u32 = 15;
 const TIME_LIMIT: Duration = Duration::from_secs(3);
 /// Clipboard history and similar programs read each new copy at once. A paste
@@ -38,9 +43,18 @@ enum Stage {
 struct Job {
     target: HWND,
     stage: Stage,
+    /// The hotkey's own key. Held down, it would type into the other window.
+    key: u16,
     /// Timer steps in a row with the clipboard free.
     quiet: u32,
     deadline: Instant,
+}
+
+/// What was on the clipboard before the snippet.
+struct Earlier {
+    content: clipboard::Text,
+    /// The clipboard still holds the snippet if this number is unchanged.
+    sequence: u32,
 }
 
 thread_local! {
@@ -48,6 +62,7 @@ thread_local! {
     /// The last window the user worked in, outside this app.
     static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
     static JOB: Cell<Option<Job>> = const { Cell::new(None) };
+    static EARLIER: RefCell<Option<Earlier>> = const { RefCell::new(None) };
 }
 
 /// Notes the active window, then follows changes until the panel closes.
@@ -82,13 +97,66 @@ pub fn stop_tracking() {
     }
 }
 
+/// True from choosing a snippet until Ctrl+V is sent.
 pub fn is_busy() -> bool {
     JOB.get().is_some()
 }
 
+/// Puts a snippet on the clipboard. With `keep_earlier`, the text that was there
+/// comes back after the paste.
+pub fn copy(owner: HWND, text: &str, keep_earlier: bool) -> io::Result<()> {
+    unsafe { KillTimer(app::host(), RESTORE_TIMER) };
+    let waiting = EARLIER.take();
+    let earlier = match waiting {
+        _ if !keep_earlier => None,
+        // The last snippet is still there, so keep the text from before it.
+        Some(waiting) if waiting.sequence == clipboard::sequence() => Some(waiting.content),
+        _ => clipboard::get_text(owner),
+    };
+    clipboard::set_text(owner, text, false)?;
+    EARLIER.set(earlier.map(|content| Earlier {
+        content,
+        sequence: clipboard::sequence(),
+    }));
+    Ok(())
+}
+
+/// Called by the timer once, a moment after a paste.
+pub fn restore() {
+    unsafe { KillTimer(app::host(), RESTORE_TIMER) };
+    if let Some(earlier) = EARLIER.take()
+        && earlier.sequence == clipboard::sequence()
+    {
+        // If this fails, the snippet stays on the clipboard. Nothing is lost
+        // that the user could still act on.
+        let content = earlier.content;
+        let _ = clipboard::set_text(app::host(), &content.text, content.private);
+    }
+}
+
 /// Pastes the clipboard into the last active window, then closes the panel.
 pub fn begin() {
-    let target = TARGET.get();
+    start(TARGET.get(), Stage::ReleaseKeys, 0);
+}
+
+/// Pastes the clipboard into the active window, after a hotkey with this key.
+pub fn begin_here(key: u16) {
+    let window = unsafe { GetForegroundWindow() };
+    let target = if window.is_null() || is_shell(window) {
+        null_mut()
+    } else {
+        window
+    };
+    start(target, Stage::Activate, key);
+}
+
+fn close_panel(stage: Stage) {
+    if matches!(stage, Stage::ReleaseKeys) {
+        panel::try_close();
+    }
+}
+
+fn start(target: HWND, stage: Stage, key: u16) {
     let problem = if unsafe { IsWindow(target) } == 0 {
         Some("Copied. Click where you want the text, then press Ctrl+V.")
     } else if is_protected(target) {
@@ -100,14 +168,16 @@ pub fn begin() {
         None
     };
     if let Some(problem) = problem {
-        panel::try_close();
+        EARLIER.set(None);
+        close_panel(stage);
         unsafe { SetForegroundWindow(target) };
         tray::notify(app::host(), problem);
         return;
     }
     JOB.set(Some(Job {
         target,
-        stage: Stage::ReleaseKeys,
+        stage,
+        key,
         deadline: Instant::now() + TIME_LIMIT,
         quiet: 0,
     }));
@@ -119,7 +189,8 @@ pub fn step() {
     let Some(mut job) = JOB.get() else { return };
     if Instant::now() > job.deadline {
         finish();
-        panel::try_close();
+        EARLIER.set(None);
+        close_panel(job.stage);
         tray::notify(
             app::host(),
             "Copied, but not pasted. Press Ctrl+V to paste.",
@@ -132,7 +203,7 @@ pub fn step() {
         0
     };
     JOB.set(Some(job));
-    if keys_are_down() {
+    if keys_are_down(job.key) {
         return;
     }
     match job.stage {
@@ -146,7 +217,12 @@ pub fn step() {
         Stage::Activate => {
             if job.quiet >= QUIET_STEPS && unsafe { GetForegroundWindow() } == job.target {
                 finish();
-                if !send_ctrl_v() {
+                if send_ctrl_v() {
+                    if EARLIER.with_borrow(Option::is_some) {
+                        unsafe { SetTimer(app::host(), RESTORE_TIMER, RESTORE_MS, None) };
+                    }
+                } else {
+                    EARLIER.set(None);
                     tray::notify(
                         app::host(),
                         "Copied, but not pasted. Press Ctrl+V to paste.",
@@ -163,9 +239,9 @@ fn finish() {
 }
 
 /// Held modifiers would turn Ctrl+V into another shortcut.
-fn keys_are_down() -> bool {
+fn keys_are_down(key: u16) -> bool {
     [
-        VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN, VK_LBUTTON,
+        VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN, VK_LBUTTON, key,
     ]
     .into_iter()
     .any(|key| unsafe { GetAsyncKeyState(key as i32) } < 0)
