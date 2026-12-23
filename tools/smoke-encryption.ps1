@@ -76,7 +76,7 @@ static class P { [STAThread] static void Main(string[] a) {
 
     # Locking.
     Open-Panel; Lock-Now; Start-Sleep -Milliseconds 300
-    $left = [Enc]::Count($script:p.Handle, 'zebra', $false), [Enc]::Count($script:p.Handle, 'ebra', $true), [Enc]::Count($script:p.Handle, $first, $false), [Enc]::Count($script:p.Handle, $first, $true)
+    $left = [Shelf]::Count($script:p.Handle, 'zebra', $false), [Shelf]::Count($script:p.Handle, 'ebra', $true), [Shelf]::Count($script:p.Handle, $first, $false), [Shelf]::Count($script:p.Handle, $first, $true)
     # Text that Windows' own boxes and the plain file left behind is counted, not judged.
     "INFO  Readable copies of text in memory after a lock: $($left[0]) and $($left[1])"
     Check 'No copy of the password is left in memory after a lock' (($left[2] + $left[3]) -eq 0)

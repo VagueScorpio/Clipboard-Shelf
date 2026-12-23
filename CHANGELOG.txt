@@ -3,17 +3,60 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.7 - Import, export, manual and first release (2026-12-22)
-2. v1.6 - Optional encryption (2026-12-22)
-3. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
-4. v1.4 - Hotkeys and Settings (2026-12-22)
-5. v1.3 - Search and pasting (2026-12-22)
-6. v1.2 - Snippet storage and editing (2026-12-22)
-7. v1.1 - Keyboard focus fix (2026-12-22)
-8. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.8 - Two display fixes (2026-12-23)
+2. v1.7 - Import, export, manual and first release (2026-12-22)
+3. v1.6 - Optional encryption (2026-12-22)
+4. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
+5. v1.4 - Hotkeys and Settings (2026-12-22)
+6. v1.3 - Search and pasting (2026-12-22)
+7. v1.2 - Snippet storage and editing (2026-12-22)
+8. v1.1 - Keyboard focus fix (2026-12-22)
+9. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.7 - IMPORT, EXPORT, MANUAL AND FIRST RELEASE (2026-12-22)
+1. v1.8 - TWO DISPLAY FIXES (2026-12-23)
+----------------------------------------
+
+WHAT CHANGED
+- Text with Unix line breaks (LF alone), pasted into the editor, now shows on
+  separate lines at once. Before, it showed as one long line until you saved
+  it and opened it again.
+- When a search finds nothing, the list says "Nothing matches your search." or
+  "Nothing in this group matches your search." Before, it said "Nothing here.
+  Choose Add to store a snippet.", as if the shelf were empty.
+- The file format is still 4, so v1.6 and v1.7 can open files from v1.8.
+
+WHY
+- Both were found in a hands-on test of v1.7. No text was lost, but the app
+  looked wrong.
+
+HOW
+- The Windows text box converts the line breaks while it pastes, so one Undo
+  still takes the whole paste back. A new snippet pasted this way is saved with
+  Windows line breaks (CR LF). Add from clipboard still saves the exact text.
+  Windows 10 before version 1809 cannot convert and shows the text as before.
+- The list keeps its first message until it is told to ask again. The message
+  that does this (LVM_RESETEMPTYTEXT) is not documented by Microsoft. If a
+  Windows version ignored it, an outdated message could show, nothing else.
+
+MEASURED (same method as v1.7, 200 snippets)
+                                            off       on
+- Private working set at first start:       1.39 MB   1.39 MB
+- Private working set after 100 open/close: 2.28 MB   2.44 MB
+- Private working set after locking:        -         2.47 MB
+- CPU time over 15 idle seconds:            0 ms      0 ms
+- Exe size:                                 598 KB (v1.7: 598 KB)
+
+TESTED
+- 54 unit tests and 204 behavior checks pass, 5 of them new. No known security
+  problems in the libraries (cargo audit).
+- Both fixes were also looked at in the real windows.
+
+NOT TESTED
+- Older Windows versions, and the points that v1.7 lists as not tested.
+
+
+2. v1.7 - IMPORT, EXPORT, MANUAL AND FIRST RELEASE (2026-12-22)
 ---------------------------------------------------------------
 
 WHAT CHANGED
@@ -68,7 +111,7 @@ NOT TESTED
   with a USB stick.
 
 
-2. v1.6 - OPTIONAL ENCRYPTION (2026-12-22)
+3. v1.6 - OPTIONAL ENCRYPTION (2026-12-22)
 ------------------------------------------
 
 WHAT CHANGED
@@ -128,7 +171,7 @@ MEASURED (same method as v1.5, 200 snippets)
 - Exe size:                                 508 KB (v1.5: 412 KB)
 
 
-3. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
+4. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
 ------------------------------------------------------------
 
 WHAT CHANGED
@@ -176,7 +219,7 @@ MEASURED (same method as v1.4)
 - Exe size:                                   412 KB
 
 
-4. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
+5. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
 -------------------------------------------
 
 WHAT CHANGED
@@ -220,7 +263,7 @@ MEASURED (same method as v1.3)
 - Exe size:                                   388 KB
 
 
-5. v1.3 - SEARCH AND PASTING (2026-12-22)
+6. v1.3 - SEARCH AND PASTING (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -258,7 +301,7 @@ MEASURED (same method as v1.2)
 - Exe size:                                   353 KB
 
 
-6. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+7. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
 --------------------------------------------------
 
 WHAT CHANGED
@@ -296,7 +339,7 @@ MEASURED (same method as v1.0, with 200 made-up snippets)
 - Exe size:                                  344 KB
 
 
-7. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+8. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -321,7 +364,7 @@ MEASURED (same method as v1.0)
 
 
 
-8. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+9. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED

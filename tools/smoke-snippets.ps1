@@ -34,6 +34,8 @@ try {
     Check 'Empty shelf: no file is written until something is saved' (-not (Test-Path "$folder\snippets.json"))
     Check 'Empty shelf: Edit, Duplicate, Delete and Undo are off' (-not ((Test-Enabled $EDIT) -or (Test-Enabled $DUPLICATE) -or (Test-Enabled $DELETE) -or (Test-Enabled $UNDO)))
 
+    Check 'Empty shelf: the list offers Add' (Wait-Until { [Shelf]::Count($script:p.Handle, 'Nothing here. Choose Add to store a snippet.', $true) -gt 0 })
+
     Press $ADD
     Check 'Add opens the editor and disables the panel' ((Wait-Until { Test-EditorOpen }) -and -not [Shelf]::IsWindowEnabled([Shelf]::Panel()))
     Press-Editor $OK

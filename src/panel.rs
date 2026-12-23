@@ -45,6 +45,11 @@ const COPY: i32 = 61;
 
 const CLIPBOARD_WIDTH: i32 = 126;
 
+/// Makes the list ask again what to show while it is empty; otherwise it keeps
+/// the first answer. Windows has this message but does not document it. If a
+/// Windows version ignored it, only the older wording would stay.
+const LVM_RESETEMPTYTEXT: u32 = LVM_FIRST + 84;
+
 const BUTTONS: [(i32, &str); 7] = [
     (PASTE, "&Paste"),
     (ADD, "&Add"),
@@ -388,6 +393,7 @@ fn refresh(window: HWND, select: Option<u64>) {
     };
     unsafe {
         let list = list(window);
+        SendMessageW(list, LVM_RESETEMPTYTEXT, 0, 0);
         SendMessageW(list, LVM_SETITEMCOUNT, count, 0);
         if count > 0 {
             let mut item: LVITEMW = zeroed();
@@ -885,7 +891,13 @@ unsafe fn notify(window: HWND, header: *const NMHDR) -> LRESULT {
             LVN_GETEMPTYMARKUP => {
                 let markup = &mut *(header as *mut NMLVEMPTYMARKUP);
                 markup.dwFlags = EMF_CENTERED;
-                let text = "Nothing here. Choose Add to store a snippet.";
+                let text = OPEN.with_borrow(|open| match open {
+                    Some(open) if open.library.count() > 0 => match open.group {
+                        Some(_) => "Nothing in this group matches your search.",
+                        None => "Nothing matches your search.",
+                    },
+                    _ => "Nothing here. Choose Add to store a snippet.",
+                });
                 fill(
                     markup.szMarkup.as_mut_ptr(),
                     markup.szMarkup.len() as i32,

@@ -271,6 +271,11 @@ fn add_controls(window: HWND) {
         SendMessageW(group, CB_LIMITTEXT, 100, 0);
         // Zero lifts the default limit of 32,767 characters.
         SendMessageW(body, EM_LIMITTEXT, 0, 0);
+        // Text boxes only break lines at CR LF, but some programs copy LF alone.
+        // Windows before 10 version 1809 ignores this.
+        let convert = ES_EX_CONVERT_EOL_ON_PASTE as usize;
+        SendMessageW(body, EM_SETENDOFLINE, EC_ENDOFLINE_CRLF as usize, 0);
+        SendMessageW(body, EM_SETEXTENDEDSTYLE, convert, convert as LPARAM);
     }
 }
 
