@@ -3,13 +3,58 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.3 - Search and pasting (2026-12-22)
-2. v1.2 - Snippet storage and editing (2026-12-22)
-3. v1.1 - Keyboard focus fix (2026-12-22)
-4. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.4 - Hotkeys and Settings (2026-12-22)
+2. v1.3 - Search and pasting (2026-12-22)
+3. v1.2 - Snippet storage and editing (2026-12-22)
+4. v1.1 - Keyboard focus fix (2026-12-22)
+5. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.3 - SEARCH AND PASTING (2026-12-22)
+1. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
+-------------------------------------------
+
+WHAT CHANGED
+- Hotkeys that work in every program while the app is in the tray:
+  Ctrl+Alt+Space opens the panel, Ctrl+Alt+N starts a new snippet.
+- Each snippet can have its own hotkey, set in the editor. It pastes without
+  opening the panel.
+- Keys inside the panel: Ctrl+E edit, Ctrl+D delete, Ctrl+P pin,
+  Ctrl+Shift+C copy only.
+- Settings window: stay in the tray, Start with Windows (off at first), paste
+  or copy only, put the earlier clipboard text back after pasting, and all the
+  keys above. It also says that the file is plain text.
+- The tray menu has Settings and Pause hotkeys.
+- Keys that are already used are refused and the old keys stay. Settings marks
+  keys that another program holds as "(taken)".
+- snippets.json has a new format, 2. Older files open and are converted at the
+  next save. v1.3 and older cannot open a converted file.
+- Fixed: after a message box in the editor, saving could make another program
+  active instead of the panel, so typing went to the wrong place.
+
+WHY
+- A hotkey is the fastest way to a snippet, and people need to choose keys
+  that do not clash with their other programs.
+
+HOW
+- Windows itself watches for the exact combinations (RegisterHotKey). The app
+  uses no keyboard hook and sees no other typing.
+- Start with Windows writes one registry entry for your account. Turning it off
+  removes the entry.
+- Earlier clipboard text goes back one second after a paste, and only if
+  nothing else was copied in the meantime. Text that a password manager marked
+  to stay out of clipboard history keeps that mark. Pictures and files are not
+  put back.
+- tools/smoke-hotkeys.ps1 is new. It presses real keys.
+
+MEASURED (same method as v1.3)
+- Private working set at first start:         1.24 MB
+- Private working set after 100 open/close:   2.19 MB
+- Private working set after 500 open/close:   2.18 MB
+- CPU time over 15 idle seconds:              0 ms
+- Exe size:                                   388 KB
+
+
+2. v1.3 - SEARCH AND PASTING (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -47,7 +92,7 @@ MEASURED (same method as v1.2)
 - Exe size:                                   353 KB
 
 
-2. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+3. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
 --------------------------------------------------
 
 WHAT CHANGED
@@ -85,7 +130,7 @@ MEASURED (same method as v1.0, with 200 made-up snippets)
 - Exe size:                                  344 KB
 
 
-3. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+4. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -110,7 +155,7 @@ MEASURED (same method as v1.0)
 
 
 
-4. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+5. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED

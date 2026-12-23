@@ -15,21 +15,35 @@ use windows_sys::Win32::System::Com::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDOK, MB_ICONWARNING, MB_OKCANCEL};
 
-/// Returns None if the user cancels.
-pub fn find() -> Option<PathBuf> {
-    let home = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    if storage::is_writable(&home) {
-        return Some(home);
-    }
+fn home() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+fn note() -> Option<PathBuf> {
     let note = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
         .join("ClipboardShelf")
         .join("folder.txt");
-    let chosen = fs::read_to_string(&note).ok().map(PathBuf::from);
-    if let Some(folder) = &chosen
-        && storage::is_writable(folder)
-    {
-        return chosen;
+    Some(note)
+}
+
+fn chosen() -> Option<PathBuf> {
+    fs::read_to_string(note()?).ok().map(PathBuf::from)
+}
+
+/// Finds the folder without asking anything.
+pub fn find_quietly() -> Option<PathBuf> {
+    [home(), chosen()]
+        .into_iter()
+        .flatten()
+        .find(|folder| storage::is_writable(folder))
+}
+
+/// Returns None if the user cancels.
+pub fn find() -> Option<PathBuf> {
+    if let Some(folder) = find_quietly() {
+        return Some(folder);
     }
+    let (home, note, chosen) = (home()?, note()?, chosen());
 
     let mut message = format!(
         "Clipboard Shelf can't save in its own folder:\n{}\n\n",

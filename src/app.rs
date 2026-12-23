@@ -1,10 +1,15 @@
 //! The hidden host window, the app's running mode and the message loop.
 
 use crate::args::Mode;
+use crate::combo::Combo;
+use crate::hotkeys::Action;
 use crate::instance::ACKNOWLEDGED;
+use crate::library::hotkeys as snippet_hotkeys;
 use crate::panel::Opened;
+use crate::settings::Settings;
+use crate::storage::Contents;
 use crate::win::{instance, is_prompting, show_error, wide};
-use crate::{editor, panel, paste, tray};
+use crate::{editor, hotkeys, opening, panel, paste, settings_window, tray};
 use std::cell::Cell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -27,15 +32,21 @@ thread_local! {
 /// Runs until the user exits. Returns false if Windows refused to start it.
 pub fn run(mode: Mode) -> bool {
     MODE.set(mode);
-    if !create_host() || !panel::register() || !editor::register() {
+    if !create_host() || !panel::register() || !editor::register() || !settings_window::register() {
         return false;
     }
     match mode {
-        Mode::Tray => tray::add(HOST.get()),
-        Mode::AsNeeded => match open_panel() {
+        Mode::Tray => {
+            tray::add(HOST.get());
+            load_hotkeys();
+        }
+        Mode::AsNeeded => match panel::open() {
             Opened::Yes => {}
             Opened::Cancelled => return true,
-            Opened::Failed => return false,
+            Opened::Failed => {
+                leave_tray();
+                return false;
+            }
         },
     }
     message_loop();
@@ -80,10 +91,13 @@ fn message_loop() {
         let mut message: MSG = zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             // Gives the windows Tab, Enter and Esc handling.
-            if panel::pretranslate(&message) {
+            if editor::pretranslate(&message)
+                || settings_window::pretranslate(&message)
+                || panel::pretranslate(&message)
+            {
                 continue;
             }
-            let forms = [editor::window(), panel::window()];
+            let forms = [editor::window(), settings_window::window(), panel::window()];
             if forms
                 .into_iter()
                 .any(|form| !form.is_null() && IsDialogMessageW(form, &message) != 0)
@@ -104,21 +118,102 @@ pub fn is_tray_mode() -> bool {
     MODE.get() == Mode::Tray
 }
 
-fn open_panel() -> Opened {
-    let owner = match MODE.get() {
-        Mode::Tray => HOST.get(),
-        Mode::AsNeeded => null_mut(),
-    };
-    panel::open(owner)
+/// An owned window gets no taskbar button, so in tray mode the host owns the
+/// panel.
+pub fn panel_owner() -> HWND {
+    if is_tray_mode() {
+        HOST.get()
+    } else {
+        null_mut()
+    }
 }
 
-fn open_panel_or_report() {
+/// True if the panel is open afterwards.
+fn open_panel() -> bool {
     // A question about the snippets is already on screen.
+    if is_prompting() {
+        return false;
+    }
+    match panel::open() {
+        Opened::Yes => true,
+        Opened::Cancelled => false,
+        Opened::Failed => {
+            show_error(null_mut(), "Windows could not open the panel.");
+            false
+        }
+    }
+}
+
+fn enter_tray() {
+    if !is_tray_mode() {
+        MODE.set(Mode::Tray);
+        tray::add(HOST.get());
+    }
+}
+
+fn leave_tray() {
+    if is_tray_mode() {
+        MODE.set(Mode::AsNeeded);
+        tray::remove(HOST.get());
+    }
+}
+
+/// Reads the hotkeys before the panel was ever open.
+fn load_hotkeys() {
+    match opening::peek() {
+        Some(contents) => hotkeys::set(wanted_hotkeys(&contents)),
+        None => tray::notify(
+            HOST.get(),
+            "Your snippets could not be read, so hotkeys are off. Open the panel to see why.",
+        ),
+    }
+}
+
+/// The hotkeys the file asks for. They work only in tray mode.
+pub fn wanted_hotkeys(contents: &Contents) -> Vec<(Combo, Action)> {
+    let mut wanted = Vec::new();
+    if is_tray_mode() {
+        let keys = &contents.settings.keys;
+        wanted.extend(keys.open.map(|combo| (combo, Action::Open)));
+        wanted.extend(keys.new.map(|combo| (combo, Action::New)));
+        let snippets = snippet_hotkeys(contents).into_iter();
+        wanted.extend(snippets.map(|(combo, id)| (combo, Action::Paste(id))));
+    }
+    wanted
+}
+
+/// Called when the file was read. The setting can start tray mode here, but it
+/// does not end it, because `--tray` may have started it.
+pub fn contents_loaded(contents: &Contents) {
+    if contents.settings.stay_in_tray {
+        enter_tray();
+    }
+    hotkeys::set(wanted_hotkeys(contents));
+}
+
+/// Called when the user saved Settings.
+pub fn settings_saved(settings: &Settings) {
+    if settings.stay_in_tray {
+        enter_tray();
+    } else {
+        leave_tray();
+    }
+}
+
+fn run_hotkey(action: Action) {
     if is_prompting() {
         return;
     }
-    if matches!(open_panel(), Opened::Failed) {
-        show_error(null_mut(), "Windows could not open the panel.");
+    match action {
+        Action::Open => {
+            open_panel();
+        }
+        Action::New => {
+            if open_panel() {
+                panel::add_new();
+            }
+        }
+        Action::Paste(id) => panel::paste_by_hotkey(id),
     }
 }
 
@@ -133,9 +228,7 @@ fn exit() {
     if is_prompting() || !panel::try_close() {
         return;
     }
-    if MODE.get() == Mode::Tray {
-        tray::remove(HOST.get());
-    }
+    leave_tray();
     unsafe { PostQuitMessage(0) };
 }
 
@@ -148,32 +241,52 @@ unsafe extern "system" fn host_proc(
     match message {
         tray::WM_TRAY => {
             match (lparam & 0xFFFF) as u32 {
-                WM_LBUTTONDBLCLK | NIN_KEYSELECT => open_panel_or_report(),
+                WM_LBUTTONDBLCLK | NIN_KEYSELECT => {
+                    open_panel();
+                }
                 WM_CONTEXTMENU => {
                     let x = (wparam & 0xFFFF) as i16;
                     let y = (wparam >> 16 & 0xFFFF) as i16;
-                    tray::show_menu(window, x.into(), y.into());
+                    tray::show_menu(window, x.into(), y.into(), hotkeys::is_paused());
                 }
                 _ => {}
             }
             0
         }
         WM_SHOW_REQUEST => {
-            if wparam == 1 && MODE.get() == Mode::AsNeeded {
-                MODE.set(Mode::Tray);
-                tray::add(window);
+            if wparam == 1 {
+                // Opening the panel below also turns the hotkeys on.
+                enter_tray();
             }
             // Answer first, so a slow panel cannot make the sender time out.
             unsafe { ReplyMessage(ACKNOWLEDGED) };
-            open_panel_or_report();
+            open_panel();
             ACKNOWLEDGED
         }
         WM_COMMAND => {
             match (wparam & 0xFFFF) as u32 {
-                tray::CMD_OPEN => open_panel_or_report(),
+                tray::CMD_OPEN => {
+                    open_panel();
+                }
+                tray::CMD_SETTINGS => {
+                    if open_panel() {
+                        panel::open_settings();
+                    }
+                }
+                tray::CMD_PAUSE_HOTKEYS => hotkeys::toggle_pause(),
                 tray::CMD_EXIT => exit(),
                 _ => {}
             }
+            0
+        }
+        WM_HOTKEY => {
+            if let Some(action) = hotkeys::action(wparam) {
+                run_hotkey(action);
+            }
+            0
+        }
+        WM_TIMER if wparam == paste::RESTORE_TIMER => {
+            paste::restore();
             0
         }
         WM_TIMER if wparam == paste::TIMER => {

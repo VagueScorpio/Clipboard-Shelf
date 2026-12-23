@@ -4,14 +4,16 @@
 //! The keyboard stays in the search box: typing filters, the arrow keys choose,
 //! Enter pastes (or copies, when the app does not stay in the tray).
 
+use crate::combo::{self, Combo};
 use crate::form::*;
 use crate::library::Library;
 use crate::opening::{open_library, report_save_error};
 use crate::search::Query;
+use crate::settings::{Keys, Settings};
 use crate::snippet::Snippet;
 use crate::storage::SaveError;
 use crate::win::{APP_NAME, get_text, set_text, show_error, wide};
-use crate::{app, clipboard, editor, paste};
+use crate::{app, editor, hotkeys, paste, settings_window, tray};
 use std::cell::RefCell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -32,6 +34,10 @@ const UNDO: i32 = 15;
 const PASTE: i32 = 16;
 const SEARCH: i32 = 17;
 const SEARCH_LABEL: i32 = 18;
+const SETTINGS: i32 = 19;
+/// These have no button, only keys.
+const PIN: i32 = 60;
+const COPY: i32 = 61;
 
 const BUTTONS: [(i32, &str); 6] = [
     (PASTE, "&Paste"),
@@ -70,11 +76,9 @@ pub fn register() -> bool {
 }
 
 /// Opens the panel, or brings the open one to the front.
-///
-/// An owned window gets no taskbar button, so tray mode passes the host.
-pub fn open(owner: HWND) -> Opened {
+pub fn open() -> Opened {
     if !window().is_null() {
-        label_paste_button();
+        sync();
         // The editor, if it is open, sits in front of the panel.
         unsafe { SetForegroundWindow(GetLastActivePopup(window())) };
         return Opened::Yes;
@@ -85,11 +89,12 @@ pub fn open(owner: HWND) -> Opened {
         paste::stop_tracking();
         return Opened::Cancelled;
     };
+    app::contents_loaded(library.contents());
     OPEN.set(Some(Open {
         library,
         order: Vec::new(),
     }));
-    let window = FORM.with(|form| form.create(APP_NAME, owner, null_mut(), SEARCH));
+    let window = FORM.with(|form| form.create(APP_NAME, app::panel_owner(), null_mut(), SEARCH));
     if window.is_null() {
         OPEN.set(None);
         paste::stop_tracking();
@@ -101,11 +106,22 @@ pub fn open(owner: HWND) -> Opened {
     Opened::Yes
 }
 
-/// Closes the panel and editor. False: the user kept unsaved changes.
+/// Matches the hotkeys and the button to the snippets and settings.
+fn sync() {
+    let wanted =
+        OPEN.with_borrow(|open| Some(app::wanted_hotkeys(open.as_ref()?.library.contents())));
+    if let Some(wanted) = wanted {
+        hotkeys::set(wanted);
+    }
+    label_paste_button();
+}
+
+/// Closes the panel and its windows. False: the user kept unsaved changes.
 pub fn try_close() -> bool {
     if !editor::try_close() {
         return false;
     }
+    settings_window::close();
     let window = window();
     if !window.is_null() {
         unsafe { DestroyWindow(window) };
@@ -114,11 +130,40 @@ pub fn try_close() -> bool {
 }
 
 /// Saves what the editor holds. False: not saved, and the user was told.
-pub fn store(editor: HWND, id: Option<u64>, snippet: Snippet) -> bool {
+pub fn store(editor: HWND, id: Option<u64>, snippet: Snippet, hotkey: Keys) -> bool {
     change(editor, |library| match id {
-        Some(id) => library.update(id, snippet).map(|()| Some(id)),
-        None => library.add(snippet).map(Some),
+        Some(id) => library.update(id, snippet, hotkey).map(|()| Some(id)),
+        None => library.add(snippet, hotkey).map(Some),
     })
+}
+
+/// False: not saved, and the user was told.
+pub fn save_settings(owner: HWND, settings: Settings) -> bool {
+    let selected = selected(window());
+    let saved = settings.clone();
+    if !change(owner, |library| {
+        library.set_settings(settings).map(|()| selected)
+    }) {
+        return false;
+    }
+    app::settings_saved(&saved);
+    sync();
+    true
+}
+
+/// Names the snippet that uses these keys.
+pub fn snippet_using(combo: Combo, except: Option<u64>) -> Option<String> {
+    OPEN.with_borrow(|open| {
+        let title = open.as_ref()?.library.snippet_using(combo, except)?;
+        Some(format!("the snippet \"{title}\""))
+    })
+}
+
+/// Names the action that uses these keys.
+pub fn action_using(combo: Combo) -> Option<String> {
+    let actions = OPEN.with_borrow(|open| Some(open.as_ref()?.library.settings().keys.list()))?;
+    let (name, _) = actions.iter().find(|(_, keys)| *keys == Some(combo))?;
+    Some(format!("\"{name}\""))
 }
 
 /// Makes a change, then selects the snippet it returns.
@@ -137,6 +182,7 @@ fn change(
                 set_text(unsafe { GetDlgItem(window, SEARCH) }, "");
                 refresh(window, select);
             }
+            sync();
             true
         }
         Some(Err(error)) => {
@@ -218,35 +264,129 @@ fn update_buttons(window: HWND) {
     }
 }
 
-/// Copies the selected snippet, then pastes it (tray mode) or closes.
-fn paste_selected(window: HWND) {
-    let Some(id) = selected(window) else { return };
-    let copied = OPEN.with_borrow(|open| {
-        let snippet = open.as_ref()?.library.get(id)?;
-        Some(clipboard::set_text(window, &snippet.text))
-    });
+fn copy_only() -> bool {
+    OPEN.with_borrow(|open| {
+        open.as_ref()
+            .is_none_or(|open| open.library.settings().copy_only)
+    })
+}
+
+/// None: the snippet is gone.
+fn copy(library: &Library, id: u64, will_paste: bool) -> Option<std::io::Result<()>> {
+    let snippet = library.get(id)?;
+    let keep_earlier = will_paste && library.settings().restore_clipboard;
+    Some(paste::copy(app::host(), &snippet.text, keep_earlier))
+}
+
+fn report_copy_error(owner: HWND, error: &std::io::Error) {
+    show_error(
+        owner,
+        &format!(
+            "The clipboard could not be used. Another program may be holding it. Try again.\n\n{error}"
+        ),
+    );
+}
+
+/// Copies a snippet, then pastes it or just closes the panel.
+fn choose(window: HWND, id: u64, will_paste: bool) {
+    let copied = OPEN.with_borrow(|open| copy(&open.as_ref()?.library, id, will_paste));
     match copied {
-        Some(Ok(())) if app::is_tray_mode() => paste::begin(),
+        Some(Ok(())) if will_paste => paste::begin(),
         Some(Ok(())) => {
             try_close();
         }
-        Some(Err(error)) => show_error(
-            window,
-            &format!(
-                "The clipboard could not be used. Another program may be holding it. Try again.\n\n{error}"
-            ),
-        ),
+        Some(Err(error)) => report_copy_error(window, &error),
         None => {}
     }
 }
 
-fn label_paste_button() {
-    let label = if app::is_tray_mode() {
-        "&Paste"
+/// Pastes a snippet into the window the user is working in.
+pub fn paste_by_hotkey(id: u64) {
+    if paste::is_busy() {
+        return;
+    }
+    let window = window();
+    if !window.is_null() && is_active(window) {
+        // The user is in the panel itself, so act as if they chose it there.
+        // While the editor or Settings is open, there is nowhere to paste.
+        if unsafe { IsWindowEnabled(window) } != 0 {
+            choose(window, id, will_paste());
+        }
+        return;
+    }
+    // The panel is usually closed, so read the snippets just for this.
+    let is_open = OPEN.with_borrow(Option::is_some);
+    let library = if is_open {
+        None
     } else {
-        "&Copy"
+        let Some(library) = open_library() else {
+            return;
+        };
+        app::contents_loaded(library.contents());
+        Some(library)
     };
+    let copied = OPEN.with_borrow(|open| {
+        let library = library
+            .as_ref()
+            .or(open.as_ref().map(|open| &open.library))?;
+        let combo = library.hotkey(id)?;
+        let will_paste = !library.settings().copy_only;
+        Some((combo, will_paste, copy(library, id, will_paste)?))
+    });
+    drop(library);
+    match copied {
+        Some((combo, true, Ok(()))) => paste::begin_here(combo.key),
+        Some((_, false, Ok(()))) => tray::notify(app::host(), "Copied. Press Ctrl+V to paste."),
+        Some((_, _, Err(error))) => report_copy_error(null_mut(), &error),
+        None => tray::notify(app::host(), "That snippet no longer exists."),
+    }
+}
+
+/// True if this window or one it owns is in front.
+fn is_active(window: HWND) -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    !front.is_null()
+        && (front == window || front == editor::window() || front == settings_window::window())
+}
+
+/// Starts a new snippet, unless a window over the panel is already open.
+pub fn add_new() {
+    run(window(), ADD);
+}
+
+pub fn open_settings() {
+    run(window(), SETTINGS);
+}
+
+fn will_paste() -> bool {
+    app::is_tray_mode() && !copy_only()
+}
+
+fn label_paste_button() {
+    let label = if will_paste() { "&Paste" } else { "&Copy" };
     set_text(unsafe { GetDlgItem(window(), PASTE) }, label);
+}
+
+/// The action whose keys were just pressed in the panel.
+fn command_for(window: HWND, message: &MSG) -> Option<i32> {
+    let is_key = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    if !is_key || (message.hwnd != window && unsafe { IsChild(window, message.hwnd) } == 0) {
+        return None;
+    }
+    let combo = combo::pressed(message.wParam as u16);
+    OPEN.with_borrow(|open| {
+        let keys = &open.as_ref()?.library.settings().keys;
+        [
+            (keys.new, ADD),
+            (keys.edit, EDIT),
+            (keys.delete, DELETE),
+            (keys.pin, PIN),
+            (keys.copy, COPY),
+        ]
+        .into_iter()
+        .find(|(keys, _)| *keys == Some(combo))
+        .map(|(_, command)| command)
+    })
 }
 
 /// Sends keys to where the user expects them. True: the message is used up.
@@ -254,6 +394,10 @@ pub fn pretranslate(message: &MSG) -> bool {
     let window = window();
     if window.is_null() {
         return false;
+    }
+    if let Some(command) = command_for(window, message) {
+        run(window, command);
+        return true;
     }
     let search = unsafe { GetDlgItem(window, SEARCH) };
     let list = list(window);
@@ -295,14 +439,39 @@ fn run(window: HWND, command: i32) {
     if paste::is_busy() {
         return;
     }
+    // Disabled means that the editor or Settings is open over it.
+    if unsafe { IsWindowEnabled(window) } == 0 {
+        return;
+    }
     match command {
-        PASTE => paste_selected(window),
-        ADD => editor::open(window, None, Snippet::default()),
+        PASTE | COPY => {
+            if let Some(id) = selected(window) {
+                choose(window, id, command == PASTE && will_paste());
+            }
+        }
+        PIN => {
+            if let Some(id) = selected(window) {
+                change(window, |library| library.toggle_pin(id).map(|()| Some(id)));
+            }
+        }
+        SETTINGS => {
+            let found = OPEN.with_borrow(|open| {
+                let library = &open.as_ref()?.library;
+                Some((library.settings().clone(), library.file()))
+            });
+            if let Some((settings, file)) = found {
+                settings_window::open(window, &settings, &file);
+            }
+        }
+        ADD => editor::open(window, None, Snippet::default(), None),
         EDIT => {
             let Some(id) = selected(window) else { return };
-            let snippet = OPEN.with_borrow(|open| open.as_ref()?.library.get(id).cloned());
-            if let Some(snippet) = snippet {
-                editor::open(window, Some(id), snippet);
+            let found = OPEN.with_borrow(|open| {
+                let library = &open.as_ref()?.library;
+                Some((library.get(id)?.clone(), library.hotkey(id)))
+            });
+            if let Some((snippet, hotkey)) = found {
+                editor::open(window, Some(id), snippet, hotkey);
             }
         }
         DUPLICATE => {
@@ -332,6 +501,8 @@ fn add_controls(window: HWND) {
     let search = add_control(window, "EDIT", "", edit, 0, SEARCH);
     let hint = wide("Type to search titles, text and groups");
     unsafe { SendMessageW(search, EM_SETCUEBANNER, 1, hint.as_ptr() as LPARAM) };
+    let push = WS_TABSTOP | BS_PUSHBUTTON as u32;
+    add_control(window, "BUTTON", "Se&ttings", push, 0, SETTINGS);
 
     let style = WS_TABSTOP
         | WS_BORDER
@@ -380,7 +551,9 @@ fn layout(window: HWND, dpi: u32) {
     let bottom = height - margin - button_height;
     let list_width = width - 2 * margin;
     let row = px(23);
-    place(window, SEARCH, margin, margin, list_width, row);
+    let settings = width - margin - button_width;
+    place(window, SEARCH, margin, margin, settings - gap - margin, row);
+    place(window, SETTINGS, settings, margin, button_width, row);
     let top = margin + row + gap;
     place(window, LIST, margin, top, list_width, bottom - gap - top);
     let mut x = margin;

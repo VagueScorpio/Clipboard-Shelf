@@ -1,0 +1,97 @@
+//! What the user can choose in Settings. Stored in `snippets.json`.
+
+use crate::combo::*;
+use serde::{Deserialize, Serialize};
+
+/// None means the user cleared the keys.
+pub type Keys = Option<Combo>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub stay_in_tray: bool,
+    /// In tray mode, only copy the chosen snippet instead of pasting it.
+    pub copy_only: bool,
+    /// After a paste, put back the text that was on the clipboard before.
+    pub restore_clipboard: bool,
+    pub keys: ActionKeys,
+}
+
+/// The first two work in every program while the app is in the tray. The
+/// others work while the panel is open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ActionKeys {
+    pub open: Keys,
+    pub new: Keys,
+    pub edit: Keys,
+    pub delete: Keys,
+    pub pin: Keys,
+    pub copy: Keys,
+}
+
+impl Default for ActionKeys {
+    fn default() -> ActionKeys {
+        let keys = |modifiers, letter: u8| Some(Combo::new(modifiers, letter as u16));
+        ActionKeys {
+            open: keys(CTRL | ALT, b' '),
+            new: keys(CTRL | ALT, b'N'),
+            edit: keys(CTRL, b'E'),
+            delete: keys(CTRL, b'D'),
+            pin: keys(CTRL, b'P'),
+            copy: keys(CTRL | SHIFT, b'C'),
+        }
+    }
+}
+
+impl ActionKeys {
+    /// Every action in the order Settings shows them.
+    pub fn list(&self) -> [(&'static str, Keys); 6] {
+        [
+            ("Open panel", self.open),
+            ("New snippet", self.new),
+            ("Edit", self.edit),
+            ("Delete", self.delete),
+            ("Pin or unpin", self.pin),
+            ("Copy only", self.copy),
+        ]
+    }
+
+    pub fn from_list([open, new, edit, delete, pin, copy]: [Keys; 6]) -> ActionKeys {
+        ActionKeys {
+            open,
+            new,
+            edit,
+            delete,
+            pin,
+            copy,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid_and_unique() {
+        let list = ActionKeys::default().list();
+        for (at, (name, keys)) in list.iter().enumerate() {
+            assert_eq!(keys.unwrap().problem(), None, "{name}");
+            assert!(list[..at].iter().all(|(_, other)| other != keys), "{name}");
+        }
+        let values = list.map(|(_, keys)| keys);
+        assert_eq!(ActionKeys::from_list(values), ActionKeys::default());
+    }
+
+    #[test]
+    fn missing_keys_get_defaults_and_cleared_keys_stay_cleared() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"stay_in_tray":true,"keys":{"open":null}}"#).unwrap();
+        assert!(settings.stay_in_tray);
+        assert_eq!(settings.keys.open, None);
+        assert_eq!(settings.keys.new, ActionKeys::default().new);
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+    }
+}
