@@ -20,7 +20,7 @@ const RESTORE: i32 = 35;
 const KEYS_HINT: i32 = 36;
 const NOTE: i32 = 37;
 const DEFAULTS: i32 = 38;
-/// Six labels, then six key boxes, in the order of `ActionKeys::list`.
+/// Seven labels, then seven key boxes, in the order of `ActionKeys::list`.
 const KEY_LABELS: i32 = 40;
 const KEY_BOXES: i32 = 50;
 
@@ -29,12 +29,12 @@ const SS_NOTE: u32 = 0x2000 | 0x80;
 
 const HINT: &str = "Keys: click a box and press the keys. Backspace clears it. \
     If nothing appears, or it says taken, another program uses those keys. \
-    The first two work in every program while the app is in the tray. \
+    The first three work in every program while the app is in the tray. \
     The others work in the panel.";
 
 thread_local! {
     static FORM: Form =
-        const { Form::new("ClipboardShelf.Settings", (480, 440), IDOK, layout) };
+        const { Form::new("ClipboardShelf.Settings", (520, 470), IDOK, layout) };
 }
 
 pub fn window() -> HWND {
@@ -221,11 +221,11 @@ fn layout(window: HWND, dpi: u32) {
     }
     place(window, KEYS_HINT, margin, y, wide, px(64));
     y += px(70);
-    let (label, row) = (px(84), px(23));
+    let (label, row) = (px(112), px(23));
     let column = (wide + px(GAP)) / 2;
-    for at in 0..6 {
-        let x = margin + column * (at / 3);
-        let row_y = y + (row + px(6)) * (at % 3);
+    for at in 0..7 {
+        let x = margin + column * (at / 4);
+        let row_y = y + (row + px(6)) * (at % 4);
         place(
             window,
             KEY_LABELS + at,
@@ -237,7 +237,7 @@ fn layout(window: HWND, dpi: u32) {
         let box_width = column - px(GAP) - label;
         place(window, KEY_BOXES + at, x + label, row_y, box_width, row);
     }
-    y += (row + px(6)) * 3 + px(8);
+    y += (row + px(6)) * 4 + px(8);
     let (button_width, button_height) = (px(BUTTON_WIDTH), px(BUTTON_HEIGHT));
     let bottom = height - margin - button_height;
     place(window, NOTE, margin, y, wide, bottom - px(GAP) - y);

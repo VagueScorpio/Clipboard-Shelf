@@ -17,12 +17,13 @@ pub struct Settings {
     pub keys: ActionKeys,
 }
 
-/// The first two work in every program while the app is in the tray. The
+/// The first three work in every program while the app is in the tray. The
 /// others work while the panel is open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ActionKeys {
     pub open: Keys,
+    pub add: Keys,
     pub new: Keys,
     pub edit: Keys,
     pub delete: Keys,
@@ -35,6 +36,7 @@ impl Default for ActionKeys {
         let keys = |modifiers, letter: u8| Some(Combo::new(modifiers, letter as u16));
         ActionKeys {
             open: keys(CTRL | ALT, b' '),
+            add: keys(CTRL | ALT, b'A'),
             new: keys(CTRL | ALT, b'N'),
             edit: keys(CTRL, b'E'),
             delete: keys(CTRL, b'D'),
@@ -46,9 +48,10 @@ impl Default for ActionKeys {
 
 impl ActionKeys {
     /// Every action in the order Settings shows them.
-    pub fn list(&self) -> [(&'static str, Keys); 6] {
+    pub fn list(&self) -> [(&'static str, Keys); 7] {
         [
             ("Open panel", self.open),
+            ("Add from clipboard", self.add),
             ("New snippet", self.new),
             ("Edit", self.edit),
             ("Delete", self.delete),
@@ -57,9 +60,10 @@ impl ActionKeys {
         ]
     }
 
-    pub fn from_list([open, new, edit, delete, pin, copy]: [Keys; 6]) -> ActionKeys {
+    pub fn from_list([open, add, new, edit, delete, pin, copy]: [Keys; 7]) -> ActionKeys {
         ActionKeys {
             open,
+            add,
             new,
             edit,
             delete,

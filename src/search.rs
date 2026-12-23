@@ -51,6 +51,7 @@ mod tests {
             text: "Thanks!\r\nSee you at the CAFÉ 漢字".into(),
             group: "Email".into(),
             pinned: false,
+            has_blanks: false,
         })
     }
 

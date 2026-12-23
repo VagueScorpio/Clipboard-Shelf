@@ -6,14 +6,14 @@
 
 use crate::combo::{self, Combo};
 use crate::form::*;
-use crate::library::Library;
+use crate::library::{Captured, Library, is_same_group};
 use crate::opening::{open_library, report_save_error};
 use crate::search::Query;
 use crate::settings::{Keys, Settings};
 use crate::snippet::Snippet;
 use crate::storage::SaveError;
 use crate::win::{APP_NAME, get_text, set_text, show_error, wide};
-use crate::{app, editor, hotkeys, paste, settings_window, tray};
+use crate::{app, blanks, capture, editor, fill, hotkeys, paste, settings_window, tray};
 use std::cell::RefCell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -35,13 +35,19 @@ const PASTE: i32 = 16;
 const SEARCH: i32 = 17;
 const SEARCH_LABEL: i32 = 18;
 const SETTINGS: i32 = 19;
+const ADD_CLIPBOARD: i32 = 62;
+const GROUP: i32 = 63;
+const GROUP_LABEL: i32 = 64;
 /// These have no button, only keys.
 const PIN: i32 = 60;
 const COPY: i32 = 61;
 
-const BUTTONS: [(i32, &str); 6] = [
+const CLIPBOARD_WIDTH: i32 = 126;
+
+const BUTTONS: [(i32, &str); 7] = [
     (PASTE, "&Paste"),
     (ADD, "&Add"),
+    (ADD_CLIPBOARD, "Add from clip&board"),
     (EDIT, "&Edit"),
     (DUPLICATE, "D&uplicate"),
     (DELETE, "&Delete"),
@@ -52,10 +58,14 @@ struct Open {
     library: Library,
     /// Ids in the order the list shows them.
     order: Vec<u64>,
+    /// The groups in the order the group list shows them, after "All groups".
+    groups: Vec<String>,
+    /// Show only this group.
+    group: Option<String>,
 }
 
 thread_local! {
-    static FORM: Form = const { Form::new("ClipboardShelf.Panel", (568, 380), PASTE, layout) };
+    static FORM: Form = const { Form::new("ClipboardShelf.Panel", (702, 400), PASTE, layout) };
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
 }
 
@@ -93,6 +103,8 @@ pub fn open() -> Opened {
     OPEN.set(Some(Open {
         library,
         order: Vec::new(),
+        groups: Vec::new(),
+        group: None,
     }));
     let window = FORM.with(|form| form.create(APP_NAME, app::panel_owner(), null_mut(), SEARCH));
     if window.is_null() {
@@ -166,6 +178,36 @@ pub fn action_using(combo: Combo) -> Option<String> {
     Some(format!("\"{name}\""))
 }
 
+/// Saves text from the clipboard. None: not saved, and the user was told.
+pub fn store_captured(text: String) -> Option<capture::Answer> {
+    let mut answer = None;
+    let store = |library: &mut Library| {
+        let captured = library.capture(text)?;
+        let (Captured::New(id) | Captured::Exists(id)) = captured;
+        let title = library.get(id).map_or("", |snippet| &snippet.title);
+        answer = Some(match captured {
+            Captured::New(_) => capture::Answer::Added(format!("Added \"{title}\" to Inbox.")),
+            Captured::Exists(_) => capture::Answer::NotAdded(format!(
+                "Nothing was added. This text is already saved as \"{title}\"."
+            )),
+        });
+        Ok(Some(id))
+    };
+    if OPEN.with_borrow(Option::is_some) {
+        // The editor or Settings may be open over the panel.
+        let owner = unsafe { GetLastActivePopup(window()) };
+        change(owner, store);
+    } else {
+        // The panel is usually closed, so read the snippets just for this.
+        let mut library = open_library()?;
+        app::contents_loaded(library.contents());
+        if let Err(error) = store(&mut library) {
+            report_save_error(null_mut(), &error);
+        }
+    }
+    answer
+}
+
 /// Makes a change, then selects the snippet it returns.
 fn change(
     owner: HWND,
@@ -177,8 +219,10 @@ fn change(
         Some(Ok(select)) => {
             let window = window();
             refresh(window, select);
-            // A new snippet that the search hides would look lost.
+            // A new snippet that the search or the group hides would look lost.
             if select.is_some() && selected(window) != select {
+                OPEN.with_borrow_mut(|open| open.as_mut().map(|open| open.group = None));
+                show_groups(window);
                 set_text(unsafe { GetDlgItem(window, SEARCH) }, "");
                 refresh(window, select);
             }
@@ -214,13 +258,61 @@ fn selected(window: HWND) -> Option<u64> {
     OPEN.with_borrow(|open| open.as_ref()?.order.get(row).copied())
 }
 
+/// Fills the group list if the groups or the chosen one changed.
+fn show_groups(window: HWND) {
+    let list = unsafe { GetDlgItem(window, GROUP) };
+    let shown = unsafe { SendMessageW(list, CB_GETCURSEL, 0, 0) };
+    let changed = OPEN.with_borrow_mut(|open| {
+        let open = open.as_mut()?;
+        let groups = open.library.groups();
+        let row = open.group.as_ref().and_then(|group| {
+            let position = groups
+                .iter()
+                .position(|other| is_same_group(other, group))?;
+            Some(position + 1)
+        });
+        if row.is_none() {
+            // The last snippet of the chosen group is gone.
+            open.group = None;
+        }
+        let row = row.unwrap_or(0);
+        if groups == open.groups && shown == row as isize {
+            return None;
+        }
+        open.groups.clone_from(&groups);
+        Some((groups, row))
+    });
+    let Some((groups, row)) = changed else { return };
+    unsafe {
+        SendMessageW(list, CB_RESETCONTENT, 0, 0);
+        for name in std::iter::once("All groups").chain(groups.iter().map(String::as_str)) {
+            SendMessageW(list, CB_ADDSTRING, 0, wide(name).as_ptr() as LPARAM);
+        }
+        SendMessageW(list, CB_SETCURSEL, row, 0);
+    }
+}
+
+/// Called when the user picks a group.
+fn choose_group(window: HWND) {
+    let row = unsafe { SendMessageW(GetDlgItem(window, GROUP), CB_GETCURSEL, 0, 0) };
+    OPEN.with_borrow_mut(|open| {
+        let open = open.as_mut()?;
+        let chosen = usize::try_from(row - 1).ok();
+        open.group = chosen.and_then(|at| open.groups.get(at).cloned());
+        Some(())
+    });
+    select_first(window);
+    refresh(window, None);
+}
+
 /// Shows the current snippets. Selects `select`, or stays at the same row.
 fn refresh(window: HWND, select: Option<u64>) {
+    show_groups(window);
     let row = selected_row(window).unwrap_or(0);
     let query = Query::new(&get_text(unsafe { GetDlgItem(window, SEARCH) }));
     let Some((count, row)) = OPEN.with_borrow_mut(|open| {
         let open = open.as_mut()?;
-        open.order = open.library.find(&query);
+        open.order = open.library.find(&query, open.group.as_deref());
         let found = select.and_then(|id| open.order.iter().position(|other| *other == id));
         let last = open.order.len().saturating_sub(1);
         Some((open.order.len(), found.unwrap_or(row).min(last)))
@@ -271,14 +363,45 @@ fn copy_only() -> bool {
     })
 }
 
-/// None: the snippet is gone.
-fn copy(library: &Library, id: u64, will_paste: bool) -> Option<std::io::Result<()>> {
-    let snippet = library.get(id)?;
-    let keep_earlier = will_paste && library.settings().restore_clipboard;
-    Some(paste::copy(app::host(), &snippet.text, keep_earlier))
+/// A snippet that was chosen, and what to do with it.
+struct Chosen {
+    snippet: Snippet,
+    will_paste: bool,
+    keep_earlier: bool,
 }
 
-fn report_copy_error(owner: HWND, error: &std::io::Error) {
+impl Chosen {
+    /// None: the snippet is gone.
+    fn new(library: &Library, id: u64, will_paste: bool) -> Option<Chosen> {
+        Some(Chosen {
+            snippet: library.get(id)?.clone(),
+            will_paste,
+            keep_earlier: will_paste && library.settings().restore_clipboard,
+        })
+    }
+
+    /// Copies the text, or opens the window for its blanks, which copies later.
+    /// `target` is None if it was chosen in the panel. True: copied.
+    fn copy(self, target: Option<HWND>) -> std::io::Result<bool> {
+        let mut text = self.snippet.text;
+        if self.snippet.has_blanks {
+            if !blanks::names(&text).is_empty() {
+                let purpose = fill::Purpose {
+                    will_paste: self.will_paste,
+                    keep_earlier: self.keep_earlier,
+                    target,
+                };
+                fill::open(&self.snippet.title, text, purpose);
+                return Ok(false);
+            }
+            // Double braces still turn into single ones.
+            text = blanks::fill(&text, &[]);
+        }
+        paste::copy(app::host(), &text, self.keep_earlier).map(|()| true)
+    }
+}
+
+pub fn report_copy_error(owner: HWND, error: &std::io::Error) {
     show_error(
         owner,
         &format!(
@@ -289,20 +412,30 @@ fn report_copy_error(owner: HWND, error: &std::io::Error) {
 
 /// Copies a snippet, then pastes it or just closes the panel.
 fn choose(window: HWND, id: u64, will_paste: bool) {
-    let copied = OPEN.with_borrow(|open| copy(&open.as_ref()?.library, id, will_paste));
-    match copied {
-        Some(Ok(())) if will_paste => paste::begin(),
-        Some(Ok(())) => {
-            try_close();
-        }
+    if fill::bring_to_front() {
+        return;
+    }
+    let chosen = OPEN.with_borrow(|open| Chosen::new(&open.as_ref()?.library, id, will_paste));
+    match chosen.map(|chosen| chosen.copy(None)) {
+        Some(Ok(true)) => finish(will_paste),
         Some(Err(error)) => report_copy_error(window, &error),
-        None => {}
+        // Its blanks are being asked for, or it is gone.
+        Some(Ok(false)) | None => {}
+    }
+}
+
+/// Pastes what was copied into the last window, or just closes the panel.
+pub fn finish(will_paste: bool) {
+    if will_paste {
+        paste::begin();
+    } else {
+        try_close();
     }
 }
 
 /// Pastes a snippet into the window the user is working in.
 pub fn paste_by_hotkey(id: u64) {
-    if paste::is_busy() {
+    if paste::is_busy() || fill::bring_to_front() {
         return;
     }
     let window = window();
@@ -325,20 +458,27 @@ pub fn paste_by_hotkey(id: u64) {
         app::contents_loaded(library.contents());
         Some(library)
     };
-    let copied = OPEN.with_borrow(|open| {
+    let chosen = OPEN.with_borrow(|open| {
         let library = library
             .as_ref()
             .or(open.as_ref().map(|open| &open.library))?;
         let combo = library.hotkey(id)?;
         let will_paste = !library.settings().copy_only;
-        Some((combo, will_paste, copy(library, id, will_paste)?))
+        Some((combo, Chosen::new(library, id, will_paste)?))
     });
     drop(library);
-    match copied {
-        Some((combo, true, Ok(()))) => paste::begin_here(combo.key),
-        Some((_, false, Ok(()))) => tray::notify(app::host(), "Copied. Press Ctrl+V to paste."),
-        Some((_, _, Err(error))) => report_copy_error(null_mut(), &error),
-        None => tray::notify(app::host(), "That snippet no longer exists."),
+    let Some((combo, chosen)) = chosen else {
+        tray::notify(app::host(), "That snippet no longer exists.");
+        return;
+    };
+    let will_paste = chosen.will_paste;
+    let target = paste::active_window();
+    match chosen.copy(Some(target)) {
+        Ok(true) if will_paste => paste::begin_here(target, combo.key),
+        Ok(true) => tray::notify(app::host(), paste::COPIED),
+        // Its blanks are being asked for.
+        Ok(false) => {}
+        Err(error) => report_copy_error(null_mut(), &error),
     }
 }
 
@@ -378,6 +518,7 @@ fn command_for(window: HWND, message: &MSG) -> Option<i32> {
         let keys = &open.as_ref()?.library.settings().keys;
         [
             (keys.new, ADD),
+            (keys.add, ADD_CLIPBOARD),
             (keys.edit, EDIT),
             (keys.delete, DELETE),
             (keys.pin, PIN),
@@ -463,15 +604,34 @@ fn run(window: HWND, command: i32) {
                 settings_window::open(window, &settings, &file);
             }
         }
-        ADD => editor::open(window, None, Snippet::default(), None),
+        ADD => {
+            let found = OPEN.with_borrow(|open| {
+                let open = open.as_ref()?;
+                Some((open.group.clone(), open.groups.clone()))
+            });
+            if let Some((group, groups)) = found {
+                let blank = Snippet {
+                    group: group.unwrap_or_default(),
+                    has_blanks: true,
+                    ..Snippet::default()
+                };
+                editor::open(window, None, blank, None, &groups);
+            }
+        }
+        ADD_CLIPBOARD => capture::from_panel(window),
         EDIT => {
             let Some(id) = selected(window) else { return };
             let found = OPEN.with_borrow(|open| {
-                let library = &open.as_ref()?.library;
-                Some((library.get(id)?.clone(), library.hotkey(id)))
+                let open = open.as_ref()?;
+                let library = &open.library;
+                Some((
+                    library.get(id)?.clone(),
+                    library.hotkey(id),
+                    open.groups.clone(),
+                ))
             });
-            if let Some((snippet, hotkey)) = found {
-                editor::open(window, Some(id), snippet, hotkey);
+            if let Some((snippet, hotkey, groups)) = found {
+                editor::open(window, Some(id), snippet, hotkey, &groups);
             }
         }
         DUPLICATE => {
@@ -501,6 +661,9 @@ fn add_controls(window: HWND) {
     let search = add_control(window, "EDIT", "", edit, 0, SEARCH);
     let hint = wide("Type to search titles, text and groups");
     unsafe { SendMessageW(search, EM_SETCUEBANNER, 1, hint.as_ptr() as LPARAM) };
+    add_control(window, "STATIC", "&Group", 0, 0, GROUP_LABEL);
+    let drop_down = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32;
+    add_control(window, "COMBOBOX", "", drop_down, 0, GROUP);
     let push = WS_TABSTOP | BS_PUSHBUTTON as u32;
     add_control(window, "BUTTON", "Se&ttings", push, 0, SETTINGS);
 
@@ -552,14 +715,22 @@ fn layout(window: HWND, dpi: u32) {
     let list_width = width - 2 * margin;
     let row = px(23);
     let settings = width - margin - button_width;
-    place(window, SEARCH, margin, margin, settings - gap - margin, row);
+    let group_width = px(150);
+    let group = settings - gap - group_width;
+    place(window, SEARCH, margin, margin, group - gap - margin, row);
+    place(window, GROUP, group, margin, group_width, row);
     place(window, SETTINGS, settings, margin, button_width, row);
     let top = margin + row + gap;
     place(window, LIST, margin, top, list_width, bottom - gap - top);
     let mut x = margin;
     for (id, _) in BUTTONS {
-        place(window, id, x, bottom, button_width, button_height);
-        x += button_width + gap;
+        let width = if id == ADD_CLIPBOARD {
+            px(CLIPBOARD_WIDTH)
+        } else {
+            button_width
+        };
+        place(window, id, x, bottom, width, button_height);
+        x += width + gap;
     }
 
     let group = px(150);
@@ -689,13 +860,14 @@ unsafe extern "system" fn window_proc(
         WM_NOTIFY => unsafe { notify(window, lparam as *const NMHDR) },
         WM_COMMAND => {
             let (command, event) = ((wparam & 0xFFFF) as i32, (wparam >> 16) as u32);
-            if command == SEARCH {
-                if event == EN_CHANGE {
+            match command {
+                SEARCH if event == EN_CHANGE => {
                     select_first(window);
                     refresh(window, None);
                 }
-            } else {
-                run(window, command);
+                GROUP if event == CBN_SELCHANGE => choose_group(window),
+                SEARCH | GROUP => {}
+                _ => run(window, command),
             }
             0
         }

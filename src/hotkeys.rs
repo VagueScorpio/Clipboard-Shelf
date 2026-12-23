@@ -11,6 +11,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Open,
+    AddFromClipboard,
     New,
     Paste(u64),
 }

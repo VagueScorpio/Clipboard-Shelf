@@ -3,14 +3,63 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.4 - Hotkeys and Settings (2026-12-22)
-2. v1.3 - Search and pasting (2026-12-22)
-3. v1.2 - Snippet storage and editing (2026-12-22)
-4. v1.1 - Keyboard focus fix (2026-12-22)
-5. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
+2. v1.4 - Hotkeys and Settings (2026-12-22)
+3. v1.3 - Search and pasting (2026-12-22)
+4. v1.2 - Snippet storage and editing (2026-12-22)
+5. v1.1 - Keyboard focus fix (2026-12-22)
+6. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
+1. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
+------------------------------------------------------------
+
+WHAT CHANGED
+- Add from clipboard: Ctrl+Alt+A, the tray menu or a button saves the text on
+  the clipboard as a new snippet. The first line with text becomes the title
+  and the group is "Inbox". A notification shows the title.
+- It adds nothing, and says why, if there is no text, if the same text is
+  already saved, if the text is marked as private, or if another program keeps
+  the clipboard locked.
+- Blanks: "Dear {name}" asks for the name before pasting. The same blank is
+  asked once. {date} starts with today's date. {{name}} pastes {name}.
+- "Has blanks" in the editor turns blanks off for one snippet. It is on for
+  snippets you type and off for text from the clipboard.
+- Groups: the panel can show one group at a time, and the editor offers the
+  groups you already use. "Work" and "work" are the same group.
+- The panel is wider, to fit the new button.
+- snippets.json has a new format, 3. Older files open and are converted at the
+  next save. v1.4 and older cannot open a converted file.
+
+WHY
+- Saving something you just copied should take one key press, and one letter
+  with a blank replaces ten almost equal ones.
+
+HOW
+- The clipboard is read only at the key press or click. The app checks for a
+  private mark first and does not read marked text. Password managers set it.
+- Only a name in braces counts as a blank: it starts with a letter and holds
+  letters, digits, spaces, _ or -. Other braces, as in most program code, stay
+  as they are.
+- Old snippets that already have braces like {name} keep pasting them as they
+  are. Tick "Has blanks" to change that. If Ctrl+Alt+A already belongs to one
+  of your snippets, it stays there and Add from clipboard starts without keys.
+- The blanks window ignores a held Enter key, so it cannot skip a question.
+- tools/smoke-clipboard.ps1 is new.
+
+MEASURED (same method as v1.4)
+- Private working set at first start:         1.24 MB
+- Private working set after 100 open/close:   2.40 MB
+- Private working set after 500 open/close:   2.56 MB (v1.4: 2.18 MB). Most of
+  it comes in the first 100.
+- Opening and cancelling the blanks window 200 times: 1.67 MB to 1.86 MB, a
+  steady rise of about 1 KB each time. Handles and drawing objects stay the
+  same. The cause is not known yet. To be traced before release.
+- CPU time over 15 idle seconds:              0 ms
+- Exe size:                                   412 KB
+
+
+2. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
 -------------------------------------------
 
 WHAT CHANGED
@@ -54,7 +103,7 @@ MEASURED (same method as v1.3)
 - Exe size:                                   388 KB
 
 
-2. v1.3 - SEARCH AND PASTING (2026-12-22)
+3. v1.3 - SEARCH AND PASTING (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -92,7 +141,7 @@ MEASURED (same method as v1.2)
 - Exe size:                                   353 KB
 
 
-3. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+4. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
 --------------------------------------------------
 
 WHAT CHANGED
@@ -130,7 +179,7 @@ MEASURED (same method as v1.0, with 200 made-up snippets)
 - Exe size:                                  344 KB
 
 
-4. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+5. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -155,7 +204,7 @@ MEASURED (same method as v1.0)
 
 
 
-5. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+6. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED

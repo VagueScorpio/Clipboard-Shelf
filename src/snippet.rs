@@ -9,6 +9,9 @@ pub struct Snippet {
     pub text: String,
     pub group: String,
     pub pinned: bool,
+    /// Ask for blanks such as `{name}` before pasting. See `blanks.rs`.
+    #[serde(default)]
+    pub has_blanks: bool,
 }
 
 const TITLE_LENGTH: usize = 60;

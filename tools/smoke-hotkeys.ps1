@@ -93,7 +93,7 @@ static class P { [STAThread] static void Main(string[] a) {
     Select-Only 'alpha'
     Press @($CTRL) 0x50
     Check 'Ctrl+P pins the snippet' ((File-Json).snippets[0].data.pinned)
-    Check 'Saving writes the new format and keeps every snippet' ((File-Json).format -eq 2 -and @((File-Json).snippets).Count -eq 2)
+    Check 'Saving writes the new format and keeps every snippet' ((File-Json).format -eq 3 -and @((File-Json).snippets).Count -eq 2)
     Press @($CTRL) 0x50
     Press @($CTRL) 0x44
     Check 'Ctrl+D deletes it' (@((File-Json).snippets).Count -eq 1)
@@ -146,9 +146,9 @@ static class P { [STAThread] static void Main(string[] a) {
     Open-Settings; $s = [Keys2]::Settings()
     Check 'Settings shows that the app is in the tray, with Start with Windows off' ([Keys2]::IsDlgButtonChecked($s, $S_TRAY) -eq 1 -and [Keys2]::IsDlgButtonChecked($s, $S_STARTUP) -eq 0)
     $first = Box-Text $s $S_KEYS
-    Click-Box $s ($S_KEYS + 2); Press @($CTRL, $SHIFT) 0x45
+    Click-Box $s ($S_KEYS + 3); Press @($CTRL, $SHIFT) 0x45
     Click-Box $s $S_KEYS; Press @() 0x08
-    Check 'Boxes show, change and clear keys' ($first -eq "Ctrl+Alt+F7" -and (Box-Text $s ($S_KEYS + 2)) -eq 'Ctrl+Shift+E' -and (Box-Text $s $S_KEYS) -eq 'None')
+    Check 'Boxes show, change and clear keys' ($first -eq "Ctrl+Alt+F7" -and (Box-Text $s ($S_KEYS + 3)) -eq 'Ctrl+Shift+E' -and (Box-Text $s $S_KEYS) -eq 'None')
     Click $s $S_RESTORE; Click $s $S_STARTUP; Save-Settings
     $j = File-Json
     Check 'Settings are saved' ($j.settings.stay_in_tray -and $j.settings.restore_clipboard -and $null -eq $j.settings.keys.open -and $j.settings.keys.edit -eq 'Ctrl+Shift+E')
@@ -159,7 +159,7 @@ static class P { [STAThread] static void Main(string[] a) {
     $told = if ($spaceIsFree) { Start-Sleep -Milliseconds 200; -not (Test-Box) } else { Dismiss }
     Click $s $S_STARTUP
     $expected = if ($spaceIsFree) { "Ctrl+Alt+Space" } else { "None" }
-    Check "Default keys come back, and a taken one is reported" ($told -and (Box-Text $s $S_KEYS) -eq $expected -and (Box-Text $s ($S_KEYS + 2)) -eq 'Ctrl+E')
+    Check "Default keys come back, and a taken one is reported" ($told -and (Box-Text $s $S_KEYS) -eq $expected -and (Box-Text $s ($S_KEYS + 3)) -eq 'Ctrl+E')
     Save-Settings; Close-Panel
     Check 'Turning Start with Windows off removes the entry' ($null -eq (Startup-Entry))
 

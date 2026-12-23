@@ -9,7 +9,7 @@ use crate::panel::Opened;
 use crate::settings::Settings;
 use crate::storage::Contents;
 use crate::win::{instance, is_prompting, show_error, wide};
-use crate::{editor, hotkeys, opening, panel, paste, settings_window, tray};
+use crate::{capture, editor, fill, hotkeys, opening, panel, paste, settings_window, tray};
 use std::cell::Cell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -32,7 +32,12 @@ thread_local! {
 /// Runs until the user exits. Returns false if Windows refused to start it.
 pub fn run(mode: Mode) -> bool {
     MODE.set(mode);
-    if !create_host() || !panel::register() || !editor::register() || !settings_window::register() {
+    let is_ready = create_host()
+        && panel::register()
+        && editor::register()
+        && settings_window::register()
+        && fill::register();
+    if !is_ready {
         return false;
     }
     match mode {
@@ -92,12 +97,18 @@ fn message_loop() {
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             // Gives the windows Tab, Enter and Esc handling.
             if editor::pretranslate(&message)
+                || fill::pretranslate(&message)
                 || settings_window::pretranslate(&message)
                 || panel::pretranslate(&message)
             {
                 continue;
             }
-            let forms = [editor::window(), settings_window::window(), panel::window()];
+            let forms = [
+                editor::window(),
+                settings_window::window(),
+                fill::window(),
+                panel::window(),
+            ];
             if forms
                 .into_iter()
                 .any(|form| !form.is_null() && IsDialogMessageW(form, &message) != 0)
@@ -175,6 +186,7 @@ pub fn wanted_hotkeys(contents: &Contents) -> Vec<(Combo, Action)> {
     if is_tray_mode() {
         let keys = &contents.settings.keys;
         wanted.extend(keys.open.map(|combo| (combo, Action::Open)));
+        wanted.extend(keys.add.map(|combo| (combo, Action::AddFromClipboard)));
         wanted.extend(keys.new.map(|combo| (combo, Action::New)));
         let snippets = snippet_hotkeys(contents).into_iter();
         wanted.extend(snippets.map(|(combo, id)| (combo, Action::Paste(id))));
@@ -201,10 +213,15 @@ pub fn settings_saved(settings: &Settings) {
 }
 
 fn run_hotkey(action: Action) {
+    if action == Action::AddFromClipboard {
+        capture::from_anywhere();
+        return;
+    }
     if is_prompting() {
         return;
     }
     match action {
+        Action::AddFromClipboard => {}
         Action::Open => {
             open_panel();
         }
@@ -228,6 +245,7 @@ fn exit() {
     if is_prompting() || !panel::try_close() {
         return;
     }
+    fill::close_alone();
     leave_tray();
     unsafe { PostQuitMessage(0) };
 }
@@ -268,6 +286,7 @@ unsafe extern "system" fn host_proc(
                 tray::CMD_OPEN => {
                     open_panel();
                 }
+                tray::CMD_ADD_CLIPBOARD => capture::from_anywhere(),
                 tray::CMD_SETTINGS => {
                     if open_panel() {
                         panel::open_settings();

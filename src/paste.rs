@@ -4,7 +4,7 @@
 //! so the app knows where to paste. That needs no keyboard hook. A short timer
 //! runs only during a paste.
 
-use crate::{app, clipboard, panel, tray};
+use crate::{app, clipboard, fill, panel, tray};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -17,6 +17,9 @@ use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// Said when the app copies without pasting.
+pub const COPIED: &str = "Copied. Press Ctrl+V to paste.";
 
 pub const TIMER: usize = 1;
 pub const RESTORE_TIMER: usize = 2;
@@ -32,10 +35,10 @@ const QUIET_STEPS: u32 = 6;
 
 #[derive(Clone, Copy)]
 enum Stage {
-    /// The panel is still open, so that a held Enter key repeats there and
-    /// not in the other window.
+    /// The panel, or the window for blanks, is still open, so that a held Enter
+    /// key repeats there and not in the other window.
     ReleaseKeys,
-    /// The panel is closed and the other window is coming to the front.
+    /// This app's window is closed and the other window is coming to the front.
     Activate,
 }
 
@@ -139,19 +142,29 @@ pub fn begin() {
     start(TARGET.get(), Stage::ReleaseKeys, 0);
 }
 
-/// Pastes the clipboard into the active window, after a hotkey with this key.
-pub fn begin_here(key: u16) {
+/// The window the user is working in. Null for the desktop and the taskbar.
+pub fn active_window() -> HWND {
     let window = unsafe { GetForegroundWindow() };
-    let target = if window.is_null() || is_shell(window) {
+    if window.is_null() || is_shell(window) {
         null_mut()
     } else {
         window
-    };
+    }
+}
+
+/// Pastes the clipboard into the active window, after a hotkey with this key.
+pub fn begin_here(target: HWND, key: u16) {
     start(target, Stage::Activate, key);
 }
 
-fn close_panel(stage: Stage) {
-    if matches!(stage, Stage::ReleaseKeys) {
+/// Pastes the clipboard into this window, then closes the window for blanks.
+pub fn begin_into(target: HWND) {
+    start(target, Stage::ReleaseKeys, 0);
+}
+
+/// Closes the window that the paste started from.
+fn close_source(stage: Stage) {
+    if matches!(stage, Stage::ReleaseKeys) && !fill::close_alone() {
         panel::try_close();
     }
 }
@@ -169,7 +182,7 @@ fn start(target: HWND, stage: Stage, key: u16) {
     };
     if let Some(problem) = problem {
         EARLIER.set(None);
-        close_panel(stage);
+        close_source(stage);
         unsafe { SetForegroundWindow(target) };
         tray::notify(app::host(), problem);
         return;
@@ -190,7 +203,7 @@ pub fn step() {
     if Instant::now() > job.deadline {
         finish();
         EARLIER.set(None);
-        close_panel(job.stage);
+        close_source(job.stage);
         tray::notify(
             app::host(),
             "Copied, but not pasted. Press Ctrl+V to paste.",
@@ -210,9 +223,9 @@ pub fn step() {
         Stage::ReleaseKeys => {
             job.stage = Stage::Activate;
             JOB.set(Some(job));
-            // Allowed because the panel is the active window right now.
+            // Allowed because this app has the active window right now.
             unsafe { SetForegroundWindow(job.target) };
-            panel::try_close();
+            close_source(Stage::ReleaseKeys);
         }
         Stage::Activate => {
             if job.quiet >= QUIET_STEPS && unsafe { GetForegroundWindow() } == job.target {
