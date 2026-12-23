@@ -1,6 +1,6 @@
 ---
 title: Clipboard Shelf
-subtitle: User manual for version 1.7
+subtitle: User manual for version 1.8
 ---
 
 Clipboard Shelf keeps pieces of text that you use often, and pastes them when you ask. Think of a labeled spice rack: you put the jars on it yourself, and you take one when you need it.

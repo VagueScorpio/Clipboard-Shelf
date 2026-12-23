@@ -62,6 +62,8 @@ function Copy-Marked($Mark, [byte[]]$Bytes) {
     $d.SetData($Mark, (New-Object IO.MemoryStream (,$Bytes)))
     [Windows.Forms.Clipboard]::SetDataObject($d, $true, 20, 50); Start-Sleep -Milliseconds 150
 }
+# The list keeps its message for an empty list as wide text in its own memory.
+function Was-Told($Text) { [Shelf]::Count($script:p.Handle, $Text, $true) -gt 0 }
 function To-Target { [Shelf]::SetText($box, ''); [void][Shelf]::SetForegroundWindow($form); Start-Sleep -Milliseconds 150 }
 function Pasted($Text) { Wait-Until { [Shelf]::GetText($box) -ceq $Text } 3000 }
 $today = (Get-Date).ToString('d')
@@ -121,7 +123,9 @@ static class P { [STAThread] static void Main(string[] a) {
     [void][Shelf]::OpenClipboard($zero); Command $ADD_CLIPBOARD; $told = Box-Says '*another program is using the clipboard*'; [void][Shelf]::CloseClipboard()
     Check 'Clipboard held by another program: reported' $told
     Check 'None of these changed the file' ([IO.File]::ReadAllText("$folder\snippets.json") -ceq $before)
-    Copy-Marked 'CanIncludeInClipboardHistory' (1, 0, 0, 0); Search 'zzz'; Command $ADD_CLIPBOARD
+    Copy-Marked 'CanIncludeInClipboardHistory' (1, 0, 0, 0); $early = Was-Told 'Nothing matches your search.'; Search 'zzz'
+    Check 'No match: the list says so instead of offering Add' (-not $early -and (Wait-Until { Was-Told 'Nothing matches your search.' }) -and -not (Was-Told 'Nothing here.'))
+    Command $ADD_CLIPBOARD
     Check 'Allowed in clipboard history: added, and shown although the search hid it' ((Read-Snippets $folder).Count -eq 7 -and (Rows) -eq 7 -and [Shelf]::Box() -eq $zero)
     Copy-Text 'while editing'; Command $EDIT; [void](Wait-Until { [Shelf]::Editor() -ne $zero })
     [Shelf]::SetText([Shelf]::GetDlgItem([Shelf]::Editor(), $TITLE), 'Half done'); Press @($CTRL, $ALT) 0x41
@@ -135,10 +139,17 @@ static class P { [STAThread] static void Main(string[] a) {
     Check 'The group list joins Work and work, and shows only that group' ((Group-Text) -eq 'Work' -and (Rows) -eq 2)
     Search 'letter'
     Check 'Search works inside the group' ((Rows) -eq 1)
+    $early = Was-Told 'Nothing in this group matches your search.'; Search 'zzz'
+    Check 'No match in the group: the list names the group as well' (-not $early -and (Rows) -eq 0 -and (Wait-Until { Was-Told 'Nothing in this group matches your search.' }))
     Search ''; Command $ADD; [void](Wait-Until { [Shelf]::Editor() -ne $zero })
     $count = [Shelf]::SendMessageW([Shelf]::GetDlgItem([Shelf]::Editor(), $GROUP), 0x146, $zero, $zero).ToInt64()
     Check 'A new snippet starts in the shown group, with blanks on and the groups to pick' ((Editor-Field $GROUP) -eq 'Work' -and $count -eq 3 -and [Fill]::IsDlgButtonChecked([Shelf]::Editor(), $BLANKS) -eq 1)
-    [Shelf]::SetText([Shelf]::GetDlgItem([Shelf]::Editor(), $TEXT), 'new one'); [Shelf]::SetText([Shelf]::GetDlgItem([Shelf]::Editor(), $GROUP), 'Another')
+    $body = [Shelf]::GetDlgItem([Shelf]::Editor(), $TEXT)
+    Copy-Text "one`ntwo`r`nthree`rfour`n"; [void][Shelf]::SendMessageW($body, 0x302, $zero, $zero)
+    Check 'Pasting any kind of line break into the editor shows separate lines' ((Editor-Field $TEXT) -ceq "one`r`ntwo`r`nthree`r`nfour`r`n" -and [Shelf]::SendMessageW($body, 0xBA, $zero, $zero).ToInt64() -eq 5)
+    [void][Shelf]::SendMessageW($body, 0xC7, $zero, $zero)
+    Check 'One undo takes the paste back' ((Editor-Field $TEXT) -ceq '')
+    [Shelf]::SetText($body, 'new one'); [Shelf]::SetText([Shelf]::GetDlgItem([Shelf]::Editor(), $GROUP), 'Another')
     Send-Shelf ([Shelf]::Editor()) $WM_COMMAND $OK; [void](Wait-Until { [Shelf]::Editor() -eq $zero }); Start-Sleep -Milliseconds 100
     Check 'Saving into another group shows it under All groups' ((Group-Text) -eq 'All groups' -and (Rows) -eq 9 -and (Read-Snippets $folder)[8].has_blanks)
     Pick-Group 1; $one = (Group-Text) -eq 'Another' -and (Rows) -eq 1; Command $DELETE
