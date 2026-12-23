@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// None means the user cleared the keys.
 pub type Keys = Option<Combo>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub stay_in_tray: bool,
@@ -14,7 +14,24 @@ pub struct Settings {
     pub copy_only: bool,
     /// After a paste, put back the text that was on the clipboard before.
     pub restore_clipboard: bool,
+    /// With encryption, lock after this many minutes without use. 0: never.
+    pub lock_minutes: u32,
     pub keys: ActionKeys,
+}
+
+/// One day.
+pub const MOST_LOCK_MINUTES: u32 = 1440;
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            stay_in_tray: false,
+            copy_only: false,
+            restore_clipboard: false,
+            lock_minutes: 10,
+            keys: ActionKeys::default(),
+        }
+    }
 }
 
 /// The first three work in every program while the app is in the tray. The

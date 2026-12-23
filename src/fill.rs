@@ -14,6 +14,7 @@ use windows_sys::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use zeroize::{Zeroize, Zeroizing};
 
 const LABEL: i32 = 70;
 const VALUE: i32 = 71;
@@ -27,17 +28,25 @@ pub struct Purpose {
     pub will_paste: bool,
     /// Put the earlier clipboard text back after the paste.
     pub keep_earlier: bool,
+    /// Keep it out of clipboard history.
+    pub private: bool,
     /// The window to paste into. None: the panel is open and knows it.
     pub target: Option<HWND>,
 }
 
 struct Filling {
-    text: String,
+    text: Zeroizing<String>,
     names: Vec<String>,
     values: Vec<String>,
     /// The blank that is on screen.
     at: usize,
     purpose: Purpose,
+}
+
+impl Drop for Filling {
+    fn drop(&mut self) {
+        self.values.zeroize();
+    }
 }
 
 thread_local! {
@@ -63,7 +72,7 @@ pub fn bring_to_front() -> bool {
 }
 
 /// Opens the window. `text` must have at least one blank.
-pub fn open(title: &str, text: String, purpose: Purpose) {
+pub fn open(title: &str, text: Zeroizing<String>, purpose: Purpose) {
     let owner = match purpose.target {
         Some(_) => app::host(),
         None => panel::window(),
@@ -73,7 +82,8 @@ pub fn open(title: &str, text: String, purpose: Purpose) {
     } else {
         null_mut()
     };
-    let window = FORM.with(|form| form.create(&format!("Fill in: {title}"), owner, over, VALUE));
+    let title = Zeroizing::new(format!("Fill in: {title}"));
+    let window = FORM.with(|form| form.create(&title, owner, over, VALUE));
     if window.is_null() {
         show_error(over, "Windows could not open the window for the blanks.");
         return;
@@ -156,7 +166,7 @@ fn show_blank(window: HWND) {
         } else {
             format!("{name} ({} of {count})", at + 1)
         };
-        let value = filling.values[at].clone();
+        let value = Zeroizing::new(filling.values[at].clone());
         let is_last = at + 1 == count;
         Some((label, value, at == 0, is_last, filling.purpose.will_paste))
     }) else {
@@ -184,16 +194,16 @@ fn go(window: HWND, step: isize) {
     if paste::is_busy() {
         return;
     }
-    let typed = get_text(unsafe { GetDlgItem(window, VALUE) });
+    let mut typed = get_text(unsafe { GetDlgItem(window, VALUE) });
     let finished = FILLING.with_borrow_mut(|filling| {
         let filling = filling.as_mut()?;
-        filling.values[filling.at] = typed;
+        std::mem::swap(&mut filling.values[filling.at], &mut *typed);
         let next = filling.at.saturating_add_signed(step);
         if next < filling.names.len() {
             filling.at = next;
             return None;
         }
-        let text = blanks::fill(&filling.text, &filling.values);
+        let text = Zeroizing::new(blanks::fill(&filling.text, &filling.values));
         Some((text, filling.purpose))
     });
     match finished {
@@ -204,7 +214,7 @@ fn go(window: HWND, step: isize) {
 
 fn finish(window: HWND, text: &str, purpose: Purpose) {
     // On failure the window stays open, so no typing is lost.
-    if let Err(error) = paste::copy(app::host(), text, purpose.keep_earlier) {
+    if let Err(error) = paste::copy(app::host(), text, purpose.keep_earlier, purpose.private) {
         panel::report_copy_error(window, &error);
         return;
     }

@@ -1,6 +1,7 @@
 # Measures the release exe idle in the tray: at first start and after 100 open
 # and close cycles, with made-up snippets in a temporary folder. It never trims the working set.
-param([int]$Cycles = 100, [int]$SettleSeconds = 5, [int]$IdleSeconds = 15, [int]$Snippets = 200)
+# With -Encrypted it turns encryption on first, and also measures while locked.
+param([int]$Cycles = 100, [int]$SettleSeconds = 5, [int]$IdleSeconds = 15, [int]$Snippets = 200, [switch]$Encrypted)
 . "$PSScriptRoot\common.ps1"
 Assert-NotRunning
 $folder = New-TestFolder; $Exe = "$folder\ClipboardShelf.exe"
@@ -25,6 +26,21 @@ try {
     if (-not (Wait-Until { [Shelf]::Host() -ne [IntPtr]::Zero })) { throw 'The app did not start.' }
     Start-Sleep $SettleSeconds
     $rows = @(Read-Now 'First start')
+    if ($Encrypted) {
+        # Settings, Turn on, two passwords, then the recovery key.
+        function Find($Class) { (Wait-Until { [Shelf]::Find($Class) -ne [IntPtr]::Zero } 5000) | Out-Null; Start-Sleep -Milliseconds 300; [Shelf]::Find($Class) }
+        Send-Shelf ([Shelf]::Host()) $WM_COMMAND 102
+        Send-Shelf (Find 'ClipboardShelf.Settings') $WM_COMMAND 91
+        $prompt = Find 'ClipboardShelf.Prompt'
+        86, 87 | ForEach-Object { [Shelf]::SetText([Shelf]::GetDlgItem($prompt, $_), 'made-up password') }
+        Send-Shelf $prompt $WM_COMMAND $OK; Start-Sleep 1
+        Send-Shelf (Find 'ClipboardShelf.Prompt') $WM_COMMAND $OK; Start-Sleep 1
+        Send-Shelf (Find 'ClipboardShelf.Settings') $WM_COMMAND $CANCEL; Start-Sleep -Milliseconds 300
+        Send-Shelf ([Shelf]::Panel()) $WM_CLOSE; [void](Wait-Until { Test-PanelGone })
+        if (-not (Test-Path "$folder\snippets.json") -or (Get-Content -Raw "$folder\snippets.json") -notlike '*"vault"*') { throw 'Encryption did not turn on.' }
+        Start-Sleep $SettleSeconds
+        $rows += Read-Now 'Just encrypted'
+    }
     foreach ($i in 1..$Cycles) {
         Send-Shelf ([Shelf]::Host()) $WM_COMMAND $CMD_OPEN
         if (-not (Wait-Until { Test-PanelOpen })) { throw "Cycle ${i}: panel did not open" }
@@ -39,6 +55,7 @@ try {
     Start-Sleep $IdleSeconds
     $p.Refresh()
     $used = [Shelf]::Cycles($h) - $c0
+    if ($Encrypted) { Send-Shelf ([Shelf]::Host()) $WM_COMMAND 105; Start-Sleep 2; $rows += Read-Now 'Locked' }
     $rows | Format-Table -AutoSize | Out-String -Width 160
     "Idle for $IdleSeconds s: CPU time $(($p.TotalProcessorTime - $t0).TotalMilliseconds) ms, CPU cycles $used"
     "Exe size: $([Math]::Round((Get-Item $Exe).Length / 1KB)) KB"

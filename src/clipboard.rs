@@ -1,6 +1,6 @@
 //! Using the clipboard. It is touched only when the user asks for it.
 
-use crate::win::wide;
+use crate::win::{from_wide, wide};
 use std::io;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};
@@ -128,7 +128,7 @@ unsafe fn read_text() -> Option<String> {
         // The other program should end the text with a zero, but may not.
         let units = std::slice::from_raw_parts(source.cast::<u16>(), GlobalSize(memory as _) / 2);
         let end = units.iter().position(|unit| *unit == 0);
-        let text = String::from_utf16_lossy(&units[..end.unwrap_or(units.len())]);
+        let text = from_wide(&units[..end.unwrap_or(units.len())]);
         GlobalUnlock(memory as _);
         Some(text)
     }
@@ -141,7 +141,7 @@ pub fn sequence() -> u32 {
 
 /// The text stays on the clipboard after the app exits.
 pub fn set_text(owner: HWND, text: &str, private: bool) -> io::Result<()> {
-    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let units = wide(text);
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(units.as_slice()));
         if memory.is_null() {

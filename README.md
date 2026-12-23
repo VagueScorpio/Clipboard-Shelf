@@ -4,7 +4,7 @@ A small, portable Windows app that stores text snippets you choose to save and p
 
 It is not a clipboard manager. It never watches or records what you copy.
 
-**Status: early development.** v1.5 stores, searches and pastes snippets, adds them from the clipboard and fills in blanks. Optional encryption comes next. See [CHANGELOG.txt](CHANGELOG.txt).
+**Status: early development.** v1.6 stores, searches and pastes snippets, adds them from the clipboard, fills in blanks and can encrypt everything. Import and export come next. See [CHANGELOG.txt](CHANGELOG.txt).
 
 ## Run
 
@@ -39,11 +39,33 @@ Write a name in braces, such as `Dear {name}, see you on {date}`. The app asks f
 
 Type a group in the editor or pick one you already use. The list at the top of the panel shows one group at a time.
 
+## Encryption
+
+Encryption is off at first. Turn it on in Settings. Think of it as putting the spice rack in a safe: the password opens the safe, and the recovery key is the spare key.
+
+1. Choose a password of at least 8 characters.
+2. Write down the recovery key and keep it away from the computer. It is shown only once.
+
+**If you lose both the password and the recovery key, nobody can open your snippets again.**
+
+After that, the app asks for the password when it needs your snippets. It locks again when you choose Lock in the tray menu, when Windows locks or sleeps, when you exit, and after 10 minutes without use. You can change the minutes in Settings. If you were typing in the editor, your text is kept encrypted in memory and comes back after you unlock.
+
+What is encrypted: titles, text, groups and pins, in the file and its backup.
+
+What is not:
+
+- Settings, hotkeys, and the number and rough size of your snippets. The app needs the first two before you unlock.
+- Text on the clipboard while you paste it. The app asks Windows to keep it out of the clipboard history and off your other devices, but other clipboard programs may ignore that.
+- Copies made before you turned encryption on, such as synced folders, backups or deleted files that recovery tools can still find.
+- Some text in the computer's memory. The app wipes the key and its own copies when it locks, but Windows' own text boxes can leave traces. After turning encryption on, exit the app once to clear what it read before.
+
+The method is Argon2id for the password and XChaCha20-Poly1305 for the data, both from the RustCrypto libraries.
+
 ## Where things are kept
 
 "Start with Windows" is off at first. It writes one registry entry for your account, and turning it off removes the entry.
 
-Snippets and settings are saved in `snippets.json` beside the exe, with a backup in `snippets.json.bak`. Both are plain text, so keep passwords in a password manager instead.
+Snippets and settings are saved in `snippets.json` beside the exe, with a backup in `snippets.json.bak`. Without encryption both are plain text. Keep passwords in a password manager either way.
 
 It needs no installer or admin rights. The exe is not code-signed, so Windows SmartScreen may warn you the first time.
 
@@ -63,7 +85,8 @@ Scripts in `tools` (they use the release exe):
 - `smoke-paste.ps1` checks searching, copying and pasting. It takes over the clipboard for a few seconds, then puts it back.
 - `smoke-hotkeys.ps1` checks hotkeys and Settings with real key presses. It also takes over the clipboard, then puts it back.
 - `smoke-clipboard.ps1` checks adding from the clipboard, blanks and groups. It also takes over the clipboard, then puts it back.
-- `measure.ps1` reads idle memory and CPU, before and after 100 open and close cycles.
+- `smoke-encryption.ps1` checks passwords, the recovery key and locking. It also takes over the clipboard, then puts it back. With `-Idle` it checks the lock after a minute without use.
+- `measure.ps1` reads idle memory and CPU, before and after 100 open and close cycles. With `-Encrypted` it turns encryption on first.
 - `package.ps1` makes the delivery zip.
 - `make-icon.ps1` redraws the icon.
 

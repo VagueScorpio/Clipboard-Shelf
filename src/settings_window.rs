@@ -2,13 +2,13 @@
 
 use crate::combo::Combo;
 use crate::form::*;
-use crate::settings::{ActionKeys, Settings};
-use crate::win::{set_text, show_error};
-use crate::{app, hotkeys, keybox, panel, startup};
+use crate::settings::{ActionKeys, MOST_LOCK_MINUTES, Settings};
+use crate::win::{get_text, set_text, show_error};
+use crate::{app, encryption, hotkeys, keybox, panel, startup};
 use std::path::Path;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::UI::Controls::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TRAY: i32 = 30;
@@ -20,9 +20,16 @@ const RESTORE: i32 = 35;
 const KEYS_HINT: i32 = 36;
 const NOTE: i32 = 37;
 const DEFAULTS: i32 = 38;
+const ENCRYPTION: i32 = 90;
+const ENCRYPT: i32 = 91;
+const PASSWORD: i32 = 92;
+const LOCK_LABEL: i32 = 93;
+const LOCK_MINUTES: i32 = 94;
+const LOCK_UNIT: i32 = 95;
 /// Seven labels, then seven key boxes, in the order of `ActionKeys::list`.
 const KEY_LABELS: i32 = 40;
 const KEY_BOXES: i32 = 50;
+const LAST_KEY_BOX: i32 = 56;
 
 /// Breaks long paths at any character and shows "&" as it is.
 const SS_NOTE: u32 = 0x2000 | 0x80;
@@ -34,7 +41,7 @@ const HINT: &str = "Keys: click a box and press the keys. Backspace clears it. \
 
 thread_local! {
     static FORM: Form =
-        const { Form::new("ClipboardShelf.Settings", (520, 470), IDOK, layout) };
+        const { Form::new("ClipboardShelf.Settings", (520, 566), IDOK, layout) };
 }
 
 pub fn window() -> HWND {
@@ -45,7 +52,7 @@ pub fn register() -> bool {
     FORM.with(|form| form.register(Some(window_proc)))
 }
 
-pub fn open(owner: HWND, settings: &Settings, file: &Path) {
+pub fn open(owner: HWND, settings: &Settings, is_encrypted: bool, file: &Path) {
     let window = FORM.with(|form| form.create("Settings", owner, owner, TRAY));
     if window.is_null() {
         show_error(owner, "Windows could not open Settings.");
@@ -60,15 +67,53 @@ pub fn open(owner: HWND, settings: &Settings, file: &Path) {
     for (id, (_, keys)) in (KEY_BOXES..).zip(settings.keys.list()) {
         keybox::set(window, id, keys);
     }
-    let note = format!(
-        "Snippets and settings are saved as plain text, so keep passwords in a password manager. \
-         The file is:\r\n{}",
+    let file = format!(
+        "The snippets and settings are saved in:\r\n{}",
         file.display()
     );
-    set_text(unsafe { GetDlgItem(window, NOTE) }, &note);
+    let minutes = settings.lock_minutes.to_string();
+    unsafe {
+        set_text(GetDlgItem(window, NOTE), &file);
+        set_text(GetDlgItem(window, LOCK_MINUTES), &minutes);
+    }
+    show_encryption(window, is_encrypted);
     enable_tray_options(window);
     unsafe { EnableWindow(owner, 0) };
     FORM.with(Form::show);
+}
+
+fn show_encryption(window: HWND, is_on: bool) {
+    let (state, button) = if is_on {
+        (
+            "Encryption is on for titles, text, groups and pins. Settings, hotkeys and the number \
+             and size of snippets stay readable. Text you paste is not encrypted on the clipboard.",
+            "Turn &off encryption...",
+        )
+    } else {
+        (
+            "Encryption is off. The snippets are plain text that anyone who can open the file can \
+             read, so keep passwords in a password manager.",
+            "Turn &on encryption...",
+        )
+    };
+    unsafe {
+        set_text(GetDlgItem(window, ENCRYPTION), state);
+        set_text(GetDlgItem(window, ENCRYPT), button);
+        for id in [PASSWORD, LOCK_LABEL, LOCK_MINUTES, LOCK_UNIT] {
+            EnableWindow(GetDlgItem(window, id), is_on as i32);
+        }
+    }
+}
+
+/// These work at once, without Save, because they ask on their own.
+fn run_encryption(window: HWND, command: i32) {
+    let is_on = || panel::with_library(|library| library.vault().is_some()) == Some(true);
+    match (command, is_on()) {
+        (PASSWORD, _) => encryption::change_password(window),
+        (_, true) => encryption::turn_off(window),
+        (_, false) => encryption::turn_on(window),
+    }
+    show_encryption(window, is_on());
 }
 
 pub fn close() {
@@ -137,10 +182,26 @@ fn restore_default_keys(window: HWND) {
 
 fn save(window: HWND) {
     let stay_in_tray = is_checked(window, TRAY);
+    let minutes = unsafe { GetDlgItem(window, LOCK_MINUTES) };
+    let Some(lock_minutes) = get_text(minutes)
+        .parse()
+        .ok()
+        .filter(|minutes| *minutes <= MOST_LOCK_MINUTES)
+    else {
+        show_error(
+            window,
+            &format!(
+                "Type the minutes until locking, from 0 to {MOST_LOCK_MINUTES}. 0 means never."
+            ),
+        );
+        unsafe { SetFocus(minutes) };
+        return;
+    };
     let settings = Settings {
         stay_in_tray,
         copy_only: is_checked(window, COPY),
         restore_clipboard: is_checked(window, RESTORE),
+        lock_minutes,
         keys: ActionKeys::from_list(std::array::from_fn(|at| {
             keybox::get(window, KEY_BOXES + at as i32)
         })),
@@ -194,8 +255,16 @@ fn add_controls(window: HWND) {
         label(KEY_LABELS + at, name, 0);
         keybox::add(window, KEY_BOXES + at);
     }
-    label(NOTE, "", SS_NOTE);
     let push = WS_TABSTOP | BS_PUSHBUTTON as u32;
+    label(ENCRYPTION, "", WS_GROUP);
+    button(ENCRYPT, "", push);
+    button(PASSWORD, "Ch&ange password...", push);
+    label(LOCK_LABEL, "&Lock after", 0);
+    let number = WS_TABSTOP | WS_BORDER | (ES_NUMBER | ES_CENTER) as u32;
+    let minutes = add_control(window, "EDIT", "", number, 0, LOCK_MINUTES);
+    unsafe { SendMessageW(minutes, EM_LIMITTEXT, 4, 0) };
+    label(LOCK_UNIT, "minutes unused", 0);
+    label(NOTE, "", SS_NOTE);
     button(DEFAULTS, "&Default keys", push);
     button(IDOK, "&Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32);
     button(IDCANCEL, "Cancel", push);
@@ -237,8 +306,22 @@ fn layout(window: HWND, dpi: u32) {
         let box_width = column - px(GAP) - label;
         place(window, KEY_BOXES + at, x + label, row_y, box_width, row);
     }
-    y += (row + px(6)) * 4 + px(8);
+    y += (row + px(6)) * 4 + px(6);
     let (button_width, button_height) = (px(BUTTON_WIDTH), px(BUTTON_HEIGHT));
+    place(window, ENCRYPTION, margin, y, wide, px(50));
+    y += px(54);
+    let mut x = margin;
+    for (id, width, height, down) in [
+        (ENCRYPT, 140, BUTTON_HEIGHT, 0),
+        (PASSWORD, 128, BUTTON_HEIGHT, 0),
+        (LOCK_LABEL, 60, 20, 5),
+        (LOCK_MINUTES, 44, 23, 2),
+        (LOCK_UNIT, 90, 20, 5),
+    ] {
+        place(window, id, x, y + px(down), px(width), px(height));
+        x += px(width + GAP);
+    }
+    y += px(BUTTON_HEIGHT + 10);
     let bottom = height - margin - button_height;
     place(window, NOTE, margin, y, wide, bottom - px(GAP) - y);
     place(window, DEFAULTS, margin, bottom, px(100), button_height);
@@ -276,7 +359,8 @@ unsafe extern "system" fn window_proc(
                 IDCANCEL => close(),
                 DEFAULTS => restore_default_keys(window),
                 TRAY => enable_tray_options(window),
-                KEY_BOXES.. => keybox::focus_changed(event),
+                ENCRYPT | PASSWORD => run_encryption(window, id),
+                KEY_BOXES..=LAST_KEY_BOX => keybox::focus_changed(event),
                 _ => {}
             }
             0

@@ -24,7 +24,7 @@ pub const BUTTON_HEIGHT: i32 = 28;
 pub struct Form {
     pub class: &'static str,
     /// Smallest and first client size at 100% scaling.
-    pub size: (i32, i32),
+    pub size: Cell<(i32, i32)>,
     /// The button that Enter presses.
     pub default_button: i32,
     /// Places the controls. Called when the size or scale changes.
@@ -44,7 +44,7 @@ impl Form {
     ) -> Form {
         Form {
             class,
-            size,
+            size: Cell::new(size),
             default_button,
             layout,
             window: Cell::new(null_mut()),
@@ -124,6 +124,15 @@ impl Form {
             self.last_focus.set(GetDlgItem(window, focus));
             window
         }
+    }
+
+    /// Sets up controls that were added after `create`.
+    pub fn refresh(&self, focus: i32) {
+        let window = self.window.get();
+        let dpi = unsafe { GetDpiForWindow(window) };
+        self.apply_scale(window, dpi);
+        (self.layout)(window, dpi);
+        self.last_focus.set(unsafe { GetDlgItem(window, focus) });
     }
 
     pub fn show(&self) {
@@ -225,8 +234,8 @@ impl Form {
         let mut rect = RECT {
             left: 0,
             top: 0,
-            right: scale(self.size.0, dpi),
-            bottom: scale(self.size.1, dpi),
+            right: scale(self.size.get().0, dpi),
+            bottom: scale(self.size.get().1, dpi),
         };
         unsafe { AdjustWindowRectExForDpi(&mut rect, STYLE, 0, EX_STYLE, dpi) };
         (rect.right - rect.left, rect.bottom - rect.top)

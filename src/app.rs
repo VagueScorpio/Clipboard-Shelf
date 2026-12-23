@@ -8,8 +8,10 @@ use crate::library::hotkeys as snippet_hotkeys;
 use crate::panel::Opened;
 use crate::settings::Settings;
 use crate::storage::Contents;
-use crate::win::{instance, is_prompting, show_error, wide};
-use crate::{capture, editor, fill, hotkeys, opening, panel, paste, settings_window, tray};
+use crate::win::{ask, instance, is_prompting, show_error, wide};
+use crate::{
+    capture, editor, fill, hotkeys, lock, opening, panel, paste, prompt, settings_window, tray,
+};
 use std::cell::Cell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -36,7 +38,8 @@ pub fn run(mode: Mode) -> bool {
         && panel::register()
         && editor::register()
         && settings_window::register()
-        && fill::register();
+        && fill::register()
+        && prompt::register();
     if !is_ready {
         return false;
     }
@@ -47,6 +50,8 @@ pub fn run(mode: Mode) -> bool {
         }
         Mode::AsNeeded => match panel::open() {
             Opened::Yes => {}
+            // With the tray setting on, it waits there, still locked.
+            Opened::Cancelled if is_tray_mode() => {}
             Opened::Cancelled => return true,
             Opened::Failed => {
                 leave_tray();
@@ -55,6 +60,7 @@ pub fn run(mode: Mode) -> bool {
         },
     }
     message_loop();
+    lock::forget();
     true
 }
 
@@ -95,6 +101,12 @@ fn message_loop() {
     unsafe {
         let mut message: MSG = zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+            if matches!(
+                message.message,
+                WM_KEYDOWN | WM_SYSKEYDOWN | WM_LBUTTONDOWN | WM_MOUSEWHEEL | WM_HOTKEY
+            ) {
+                lock::touch();
+            }
             // Gives the windows Tab, Enter and Esc handling.
             if editor::pretranslate(&message)
                 || fill::pretranslate(&message)
@@ -143,6 +155,10 @@ pub fn panel_owner() -> HWND {
 fn open_panel() -> bool {
     // A question about the snippets is already on screen.
     if is_prompting() {
+        let question = prompt::window();
+        if !question.is_null() {
+            unsafe { SetForegroundWindow(question) };
+        }
         return false;
     }
     match panel::open() {
@@ -205,6 +221,9 @@ pub fn contents_loaded(contents: &Contents) {
 
 /// Called when the user saved Settings.
 pub fn settings_saved(settings: &Settings) {
+    if lock::is_unlocked() {
+        lock::set_minutes(settings.lock_minutes);
+    }
     if settings.stay_in_tray {
         enter_tray();
     } else {
@@ -236,13 +255,30 @@ fn run_hotkey(action: Action) {
 
 /// Called by the panel after its window is gone.
 pub fn panel_closed() {
-    if MODE.get() == Mode::AsNeeded {
+    if MODE.get() == Mode::AsNeeded && !lock::is_locking() {
+        unsafe { PostQuitMessage(0) };
+    }
+}
+
+/// Called after a lock closed the panel. Without the tray there is nothing to
+/// wait in, so ask for the password at once.
+pub fn panel_locked() {
+    if !is_tray_mode() && !open_panel() && !is_tray_mode() {
         unsafe { PostQuitMessage(0) };
     }
 }
 
 fn exit() {
     if is_prompting() || !panel::try_close() {
+        return;
+    }
+    if editor::has_draft()
+        && ask(
+            null_mut(),
+            "A snippet that you were editing when the app locked is not saved. Exit anyway?",
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) != IDYES
+    {
         return;
     }
     fill::close_alone();
@@ -265,7 +301,13 @@ unsafe extern "system" fn host_proc(
                 WM_CONTEXTMENU => {
                     let x = (wparam & 0xFFFF) as i16;
                     let y = (wparam >> 16 & 0xFFFF) as i16;
-                    tray::show_menu(window, x.into(), y.into(), hotkeys::is_paused());
+                    tray::show_menu(
+                        window,
+                        x.into(),
+                        y.into(),
+                        hotkeys::is_paused(),
+                        lock::is_unlocked(),
+                    );
                 }
                 _ => {}
             }
@@ -293,6 +335,7 @@ unsafe extern "system" fn host_proc(
                     }
                 }
                 tray::CMD_PAUSE_HOTKEYS => hotkeys::toggle_pause(),
+                tray::CMD_LOCK => lock::request(),
                 tray::CMD_EXIT => exit(),
                 _ => {}
             }
@@ -302,6 +345,26 @@ unsafe extern "system" fn host_proc(
             if let Some(action) = hotkeys::action(wparam) {
                 run_hotkey(action);
             }
+            0
+        }
+        lock::WM_LOCK => {
+            lock::run();
+            0
+        }
+        WM_WTSSESSION_CHANGE => {
+            if wparam as u32 == WTS_SESSION_LOCK {
+                lock::request();
+            }
+            0
+        }
+        WM_POWERBROADCAST => {
+            if wparam as u32 == PBT_APMSUSPEND {
+                lock::request();
+            }
+            1
+        }
+        WM_TIMER if wparam == lock::TIMER => {
+            lock::time_is_up();
             0
         }
         WM_TIMER if wparam == paste::RESTORE_TIMER => {

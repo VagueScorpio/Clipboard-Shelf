@@ -3,18 +3,17 @@
 //! # File format
 //!
 //! ```json
-//! { "format": 3, "settings": {}, "snippets": [ { "id": 1, "data": {} } ] }
+//! { "format": 4, "settings": {}, "snippets": [ { "id": 1, "data": {} } ] }
 //! ```
 //!
-//! Each entry keeps its `id` outside `data` so that encryption (phase 6) can
-//! seal entries one at a time. An encrypted file will use a higher `format`,
-//! add a `vault` object (Argon2id settings plus the data key wrapped by the
-//! password and by the recovery key) and replace each `data` object with a
-//! `sealed` string. Settings and each snippet's `hotkey` stay readable, because they
-//! are needed before unlocking.
+//! Each entry keeps its `id` outside `data`, so that encryption can seal entries
+//! one at a time. An encrypted file has a `vault` object and each entry has a
+//! `sealed` text instead of `data`. See `vault.rs`. Settings and each snippet's
+//! `hotkey` stay readable, because they are needed before unlocking.
 //!
 //! Format 1 (v1.2 and v1.3) had no settings or hotkeys. Format 2 (v1.4) had no
-//! blanks and no keys for adding from the clipboard. Both are still read, and
+//! blanks and no keys for adding from the clipboard. Format 3 (v1.5) had no
+//! encryption. All are still read, and
 //! `upgrade` keeps their snippets and keys working as before.
 //!
 //! Any change to the format raises the number. This version refuses files with
@@ -25,38 +24,93 @@
 //! The new content goes to a temporary file, the current file is copied to the
 //! backup, then the temporary file replaces the current one. A crash at any
 //! point leaves a complete current file.
+//!
+//! Turning encryption on or off, or changing the password, uses `convert`. It
+//! also replaces the backup, which would still have the old protection.
 
 use crate::blanks;
 use crate::combo::Combo;
 use crate::settings::Settings;
 use crate::snippet::Snippet;
-use serde::{Deserialize, Serialize};
+use crate::vault::{Bytes, Vault};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 pub const FILE: &str = "snippets.json";
 pub const BACKUP: &str = "snippets.json.bak";
 const TEMPORARY: &str = "snippets.json.tmp";
 const BACKUP_TEMPORARY: &str = "snippets.json.bak.tmp";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The private part of an entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Data {
+    Plain(Snippet),
+    Sealed(Bytes),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "EntryIn")]
 pub struct Entry {
     pub id: u64,
     /// Pastes this snippet from any program.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<Combo>,
-    pub data: Snippet,
+    pub data: Data,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryIn {
+    id: u64,
+    #[serde(default)]
+    hotkey: Option<Combo>,
+    data: Option<Snippet>,
+    sealed: Option<Bytes>,
+}
+
+impl TryFrom<EntryIn> for Entry {
+    type Error = &'static str;
+
+    fn try_from(entry: EntryIn) -> Result<Entry, Self::Error> {
+        let data = match (entry.data, entry.sealed) {
+            (Some(snippet), None) => Data::Plain(snippet),
+            (None, Some(bytes)) => Data::Sealed(bytes),
+            _ => return Err("a snippet needs either data or sealed"),
+        };
+        Ok(Entry {
+            id: entry.id,
+            hotkey: entry.hotkey,
+            data,
+        })
+    }
+}
+
+impl Serialize for Entry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut entry = serializer.serialize_struct("Entry", 3)?;
+        entry.serialize_field("id", &self.id)?;
+        if let Some(hotkey) = &self.hotkey {
+            entry.serialize_field("hotkey", hotkey)?;
+        }
+        match &self.data {
+            Data::Plain(snippet) => entry.serialize_field("data", snippet)?,
+            Data::Sealed(bytes) => entry.serialize_field("sealed", bytes)?,
+        }
+        entry.end()
+    }
 }
 
 #[derive(Serialize)]
 struct FileOut<'a> {
     format: u32,
     settings: &'a Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vault: Option<&'a Vault>,
     snippets: &'a [Entry],
 }
 
@@ -66,6 +120,7 @@ struct FileIn {
     format: u32,
     #[serde(default)]
     settings: Settings,
+    vault: Option<Vault>,
     snippets: Vec<Entry>,
 }
 
@@ -73,6 +128,8 @@ struct FileIn {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contents {
     pub settings: Settings,
+    /// Some: every entry is sealed.
+    pub vault: Option<Vault>,
     pub entries: Vec<Entry>,
 }
 
@@ -97,6 +154,8 @@ pub enum SaveError {
     /// Another program changed the file since it was loaded.
     ChangedOutside,
     Io(io::Error),
+    /// The change was made, but the backup still has the old protection.
+    OldBackup(io::Error),
 }
 
 impl From<io::Error> for SaveError {
@@ -133,8 +192,18 @@ fn parse(bytes: &[u8]) -> Result<Contents, LoadError> {
     if ids.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(LoadError::Damaged("two snippets share one id".into()));
     }
+    let has_wrong_entry = file
+        .snippets
+        .iter()
+        .any(|entry| file.vault.is_some() != matches!(entry.data, Data::Sealed(_)));
+    if has_wrong_entry || file.vault.as_ref().is_some_and(|vault| !vault.is_valid()) {
+        return Err(LoadError::Damaged(
+            "the encryption details do not fit".into(),
+        ));
+    }
     let mut contents = Contents {
         settings: file.settings,
+        vault: file.vault,
         entries: file.snippets,
     };
     if file.format < 3 {
@@ -147,7 +216,9 @@ fn parse(bytes: &[u8]) -> Result<Contents, LoadError> {
 fn upgrade(contents: &mut Contents) {
     for entry in &mut contents.entries {
         // Text with braces was pasted as it is, so it must stay that way.
-        entry.data.has_blanks = !blanks::has_any(&entry.data.text);
+        if let Data::Plain(snippet) = &mut entry.data {
+            snippet.has_blanks = !blanks::has_any(&snippet.text);
+        }
     }
     // The new default keys may already belong to something else.
     let add = contents.settings.keys.add.take();
@@ -239,6 +310,87 @@ impl Store {
     }
 
     pub fn save(&mut self, contents: &Contents) -> Result<(), SaveError> {
+        let current = self.current()?;
+        let bytes = write(contents)?;
+        let temporary = self.folder.join(TEMPORARY);
+        write_through(&temporary, &bytes)?;
+        if let Some(current) = current {
+            self.back_up(&current)?;
+        }
+        replace(&temporary, &self.path())?;
+        self.seen = Some(fingerprint(&bytes));
+        Ok(())
+    }
+
+    /// Saves contents that have other protection than the file, and leaves no
+    /// copy with the old protection behind.
+    pub fn convert(&mut self, contents: &Contents) -> Result<(), SaveError> {
+        self.convert_in_steps(contents, |_| Ok(()))
+    }
+
+    /// Tests use `reached` to stop where a crash could.
+    fn convert_in_steps(
+        &mut self,
+        contents: &Contents,
+        mut reached: impl FnMut(u32) -> io::Result<()>,
+    ) -> Result<(), SaveError> {
+        let current = self.current()?;
+        let bytes = write(contents)?;
+        let temporary = self.folder.join(TEMPORARY);
+        if let Some(current) = current {
+            self.back_up(&current)?;
+        }
+        reached(1)?;
+        write_through(&temporary, &bytes)?;
+        // The old file goes only if the new one can really be read back.
+        if !matches!(read(&temporary), Ok((found, _)) if found == *contents) {
+            let _ = fs::remove_file(&temporary);
+            return Err(io::Error::other("The new file could not be read back.").into());
+        }
+        reached(2)?;
+        replace(&temporary, &self.path())?;
+        self.seen = Some(fingerprint(&bytes));
+        reached(3)
+            .and_then(|()| self.back_up(&bytes))
+            .and_then(|()| reached(4))
+            .map_err(SaveError::OldBackup)
+    }
+
+    /// Finishes a conversion to encryption or to a new password that a crash
+    /// stopped. `vault` is the one in the current file.
+    pub fn remove_old_protection(&self, vault: &Vault) -> io::Result<()> {
+        for file in [TEMPORARY, BACKUP_TEMPORARY] {
+            match fs::remove_file(self.folder.join(file)) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        let is_same = match self.read_backup() {
+            Ok(backup) => backup.vault.as_ref() == Some(vault),
+            Err(LoadError::Missing) => true,
+            Err(LoadError::Unreadable(error)) => return Err(error),
+            Err(_) => false,
+        };
+        if !is_same {
+            self.back_up(&fs::read(self.path())?)?;
+        }
+        Ok(())
+    }
+
+    /// Damaged files that were kept. They can hold readable snippets.
+    pub fn kept_files(&self) -> Vec<PathBuf> {
+        let files = fs::read_dir(&self.folder).into_iter().flatten().flatten();
+        files
+            .filter(|file| {
+                let name = file.file_name().to_string_lossy().to_lowercase();
+                name.starts_with("snippets.damaged-") && name.ends_with(".json")
+            })
+            .map(|file| file.path())
+            .collect()
+    }
+
+    /// The bytes of the file, if nothing else changed it.
+    fn current(&self) -> Result<Option<Vec<u8>>, SaveError> {
         let current = match fs::read(self.path()) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -247,26 +399,25 @@ impl Store {
         if current.as_deref().map(fingerprint) != self.seen {
             return Err(SaveError::ChangedOutside);
         }
-
-        let mut bytes = serde_json::to_vec_pretty(&FileOut {
-            format: FORMAT,
-            settings: &contents.settings,
-            snippets: &contents.entries,
-        })
-        .map_err(io::Error::from)?;
-        bytes.push(b'\n');
-
-        let temporary = self.folder.join(TEMPORARY);
-        write_through(&temporary, &bytes)?;
-        if let Some(current) = current {
-            let backup_temporary = self.folder.join(BACKUP_TEMPORARY);
-            write_through(&backup_temporary, &current)?;
-            replace(&backup_temporary, &self.folder.join(BACKUP))?;
-        }
-        replace(&temporary, &self.path())?;
-        self.seen = Some(fingerprint(&bytes));
-        Ok(())
+        Ok(current)
     }
+
+    fn back_up(&self, bytes: &[u8]) -> io::Result<()> {
+        let temporary = self.folder.join(BACKUP_TEMPORARY);
+        write_through(&temporary, bytes)?;
+        replace(&temporary, &self.folder.join(BACKUP))
+    }
+}
+
+fn write(contents: &Contents) -> io::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(&FileOut {
+        format: FORMAT,
+        settings: &contents.settings,
+        vault: contents.vault.as_ref(),
+        snippets: &contents.entries,
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -308,6 +459,7 @@ pub mod tests {
     fn with(entries: &[Entry]) -> Contents {
         Contents {
             settings: Settings::default(),
+            vault: None,
             entries: entries.to_vec(),
         }
     }
@@ -316,13 +468,13 @@ pub mod tests {
         Entry {
             id,
             hotkey: None,
-            data: Snippet {
+            data: Data::Plain(Snippet {
                 title: format!("Title {id}"),
                 text: text.into(),
                 group: "Tests".into(),
                 pinned: id.is_multiple_of(2),
                 has_blanks: id.is_multiple_of(3),
-            },
+            }),
         }
     }
 
@@ -424,8 +576,11 @@ pub mod tests {
             .unwrap()
         };
         let contents = old("{}", "");
-        assert!(contents.entries[0].data.has_blanks);
-        assert!(!contents.entries[1].data.has_blanks);
+        let has_blanks = contents.entries.iter().map(|entry| match &entry.data {
+            Data::Plain(snippet) => snippet.has_blanks,
+            Data::Sealed(_) => panic!(),
+        });
+        assert_eq!(has_blanks.collect::<Vec<_>>(), [true, false]);
         let add = Settings::default().keys.add;
         assert!(add.is_some());
         assert_eq!(contents.settings.keys.add, add);
@@ -438,8 +593,30 @@ pub mod tests {
     }
 
     #[test]
+    fn mixed_or_incomplete_encryption_is_damage() {
+        let (vault, ..) = Vault::create("a").unwrap();
+        let vault = serde_json::to_string(&vault).unwrap();
+        let plain = r#""data":{"title":"","text":"","group":"","pinned":false}"#;
+        let sealed = r#""sealed":"00""#;
+        let file = |vault: &str, entry: &str| {
+            parse(format!(r#"{{"format":4{vault},"snippets":[{{"id":1,{entry}}}]}}"#).as_bytes())
+        };
+        let vault = format!(r#","vault":{vault}"#);
+        assert!(file(&vault, sealed).is_ok() && file("", plain).is_ok());
+        let both = format!("{plain},{sealed}");
+        for (vault, entry) in [
+            ("", sealed),
+            (&vault, plain),
+            (&vault, &both),
+            (&vault, r#""hotkey":null"#),
+        ] {
+            assert!(matches!(file(vault, entry), Err(LoadError::Damaged(_))));
+        }
+    }
+
+    #[test]
     fn newer_format_is_refused() {
-        let text = br#"{"format":4,"vault":{},"snippets":[{"id":1,"sealed":"x"}]}"#;
+        let text = br#"{"format":5,"vault":{},"snippets":[{"id":1,"sealed":"x"}]}"#;
         assert!(matches!(parse(text), Err(LoadError::Newer)));
     }
 
@@ -519,5 +696,52 @@ pub mod tests {
         assert!(is_writable(&folder.0));
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
         assert!(!is_writable(&folder.0.join("missing")));
+    }
+
+    #[test]
+    fn a_crash_during_conversion_loses_nothing_and_is_cleaned_up() {
+        for stop in 1..=4 {
+            let folder = TestFolder::new();
+            let mut store = Store::new(folder.0.clone());
+            let plain = with(&[entry(1, "secret older")]);
+            store.save(&plain).unwrap();
+            let plain = with(&[entry(1, "secret newer")]);
+            store.save(&plain).unwrap();
+            let (vault, key, _) = Vault::create("p").unwrap();
+            let Data::Plain(snippet) = &plain.entries[0].data else {
+                panic!()
+            };
+            let mut sealed = plain.clone();
+            let data = crate::vault::seal_snippet(&key, "snippet 1", snippet).unwrap();
+            sealed.entries[0].data = Data::Sealed(data);
+            sealed.vault = Some(vault.clone());
+            let crash = |step| match step == stop {
+                true => Err(io::Error::other("crash")),
+                false => Ok(()),
+            };
+            assert!(store.convert_in_steps(&sealed, crash).is_err());
+
+            let mut store = Store::new(folder.0.clone());
+            let found = store.load().unwrap();
+            assert_eq!(
+                found,
+                if stop < 3 {
+                    plain.clone()
+                } else {
+                    sealed.clone()
+                }
+            );
+            if stop < 3 {
+                // Not converted yet. Trying again works.
+                store.convert(&sealed).unwrap();
+            }
+            store.remove_old_protection(&vault).unwrap();
+            for file in fs::read_dir(&folder.0).unwrap() {
+                let text = fs::read_to_string(file.unwrap().path()).unwrap();
+                assert!(!text.contains("secret"), "stopped at {stop}");
+            }
+            assert_eq!(store.load().unwrap(), sealed);
+            assert_eq!(store.read_backup().unwrap(), sealed);
+        }
     }
 }
