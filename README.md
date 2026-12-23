@@ -4,7 +4,9 @@ A small, portable Windows app that stores text snippets you choose to save and p
 
 It is not a clipboard manager. It never watches or records what you copy.
 
-**Status: early development.** v1.6 stores, searches and pastes snippets, adds them from the clipboard, fills in blanks and can encrypt everything. Import and export come next. See [CHANGELOG.txt](CHANGELOG.txt).
+Read the [user manual](docs/ClipboardShelf-Manual.docx) (Word) or see what changed in [CHANGELOG.txt](CHANGELOG.txt).
+
+![The panel](docs/images/panel.png)
 
 ## Run
 
@@ -61,6 +63,10 @@ What is not:
 
 The method is Argon2id for the password and XChaCha20-Poly1305 for the data, both from the RustCrypto libraries.
 
+## Import and export
+
+Both are in Settings. Export writes all snippets to one file, encrypted or plain, and warns before plain. Import adds the snippets you do not have yet and leaves your own snippets and settings as they are.
+
 ## Where things are kept
 
 "Start with Windows" is off at first. It writes one registry entry for your account, and turning it off removes the entry.
@@ -86,6 +92,9 @@ Scripts in `tools` (they use the release exe):
 - `smoke-hotkeys.ps1` checks hotkeys and Settings with real key presses. It also takes over the clipboard, then puts it back.
 - `smoke-clipboard.ps1` checks adding from the clipboard, blanks and groups. It also takes over the clipboard, then puts it back.
 - `smoke-encryption.ps1` checks passwords, the recovery key and locking. It also takes over the clipboard, then puts it back. With `-Idle` it checks the lock after a minute without use.
+- `smoke-transfer.ps1` checks import and export. It also takes over the clipboard, then puts it back.
+- `trace-growth.ps1` counts the memory blocks that opening a window many times leaves behind.
+- `manual.ps1` builds the Word manual from `docs/manual.md`. It needs Pandoc.
 - `measure.ps1` reads idle memory and CPU, before and after 100 open and close cycles. With `-Encrypted` it turns encryption on first.
 - `package.ps1` makes the delivery zip.
 - `make-icon.ps1` redraws the icon.

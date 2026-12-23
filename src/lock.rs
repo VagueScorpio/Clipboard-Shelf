@@ -144,6 +144,11 @@ pub fn run() {
     }
 }
 
+/// True if something must be cancelled so that the app can lock.
+pub fn is_pending() -> bool {
+    PENDING.get()
+}
+
 /// Called when the last message box or password window has ended.
 pub fn prompting_ended() {
     if PENDING.take() {

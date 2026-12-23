@@ -4,7 +4,7 @@ use crate::combo::Combo;
 use crate::form::*;
 use crate::settings::{ActionKeys, MOST_LOCK_MINUTES, Settings};
 use crate::win::{get_text, set_text, show_error};
-use crate::{app, encryption, hotkeys, keybox, panel, startup};
+use crate::{app, encryption, hotkeys, keybox, panel, startup, transfer};
 use std::path::Path;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::UI::Controls::*;
@@ -26,6 +26,8 @@ const PASSWORD: i32 = 92;
 const LOCK_LABEL: i32 = 93;
 const LOCK_MINUTES: i32 = 94;
 const LOCK_UNIT: i32 = 95;
+const IMPORT: i32 = 96;
+const EXPORT: i32 = 97;
 /// Seven labels, then seven key boxes, in the order of `ActionKeys::list`.
 const KEY_LABELS: i32 = 40;
 const KEY_BOXES: i32 = 50;
@@ -127,6 +129,12 @@ pub fn pretranslate(message: &MSG) -> bool {
     !window.is_null()
         && unsafe { IsChild(window, message.hwnd) } != 0
         && keybox::pretranslate(message, |id, combo| used_by(window, id, combo))
+}
+
+/// True if a box has these keys, saved or not.
+pub fn uses_keys(combo: Combo) -> bool {
+    let window = window();
+    !window.is_null() && (KEY_BOXES..=LAST_KEY_BOX).any(|id| keybox::get(window, id) == Some(combo))
 }
 
 /// Looks at the boxes as they are now, not at the saved keys.
@@ -266,6 +274,8 @@ fn add_controls(window: HWND) {
     label(LOCK_UNIT, "minutes unused", 0);
     label(NOTE, "", SS_NOTE);
     button(DEFAULTS, "&Default keys", push);
+    button(IMPORT, "&Import...", push);
+    button(EXPORT, "E&xport...", push);
     button(IDOK, "&Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32);
     button(IDCANCEL, "Cancel", push);
 }
@@ -324,7 +334,11 @@ fn layout(window: HWND, dpi: u32) {
     y += px(BUTTON_HEIGHT + 10);
     let bottom = height - margin - button_height;
     place(window, NOTE, margin, y, wide, bottom - px(GAP) - y);
-    place(window, DEFAULTS, margin, bottom, px(100), button_height);
+    let mut x = margin;
+    for (id, width) in [(DEFAULTS, 94), (IMPORT, 78), (EXPORT, 78)] {
+        place(window, id, x, bottom, px(width), button_height);
+        x += px(width + GAP);
+    }
     let cancel = width - margin - button_width;
     let save = cancel - px(GAP) - button_width;
     place(window, IDOK, save, bottom, button_width, button_height);
@@ -360,6 +374,8 @@ unsafe extern "system" fn window_proc(
                 DEFAULTS => restore_default_keys(window),
                 TRAY => enable_tray_options(window),
                 ENCRYPT | PASSWORD => run_encryption(window, id),
+                IMPORT => transfer::import(window),
+                EXPORT => transfer::export(window),
                 KEY_BOXES..=LAST_KEY_BOX => keybox::focus_changed(event),
                 _ => {}
             }

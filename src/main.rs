@@ -9,6 +9,7 @@ mod clipboard;
 mod combo;
 mod editor;
 mod encryption;
+mod files;
 mod fill;
 mod folder;
 mod form;
@@ -27,6 +28,7 @@ mod settings_window;
 mod snippet;
 mod startup;
 mod storage;
+mod transfer;
 mod tray;
 mod vault;
 mod win;
@@ -39,7 +41,13 @@ use windows_sys::Win32::UI::Controls::{
 };
 
 fn main() -> ExitCode {
-    let mode = args::parse(std::env::args_os().skip(1));
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, rest @ ..] = &args[..]
+        && flag == files::FLAG
+    {
+        return files::run_helper(rest);
+    }
+    let mode = args::parse(args.into_iter());
     let problem = match instance::claim(mode) {
         Claim::HandedOver => return ExitCode::SUCCESS,
         Claim::NoAnswer => {

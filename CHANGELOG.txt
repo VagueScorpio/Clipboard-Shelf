@@ -3,16 +3,72 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.6 - Optional encryption (2026-12-22)
-2. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
-3. v1.4 - Hotkeys and Settings (2026-12-22)
-4. v1.3 - Search and pasting (2026-12-22)
-5. v1.2 - Snippet storage and editing (2026-12-22)
-6. v1.1 - Keyboard focus fix (2026-12-22)
-7. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.7 - Import, export, manual and first release (2026-12-22)
+2. v1.6 - Optional encryption (2026-12-22)
+3. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
+4. v1.4 - Hotkeys and Settings (2026-12-22)
+5. v1.3 - Search and pasting (2026-12-22)
+6. v1.2 - Snippet storage and editing (2026-12-22)
+7. v1.1 - Keyboard focus fix (2026-12-22)
+8. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.6 - OPTIONAL ENCRYPTION (2026-12-22)
+1. v1.7 - IMPORT, EXPORT, MANUAL AND FIRST RELEASE (2026-12-22)
+---------------------------------------------------------------
+
+WHAT CHANGED
+- Export in Settings writes all snippets to one file. You choose encrypted or
+  plain, and the app warns before it writes a plain file. Settings are not in
+  the file.
+- Import in Settings adds the snippets from such a file, or from the
+  snippets.json of another copy. It first says how many are new. Snippets you
+  already have are left out, and your own snippets and settings stay as they
+  are. A hotkey that you already use stays with its owner.
+- A user manual in Word: docs/ClipboardShelf-Manual.docx.
+- The file format is still 4, so v1.6 can open files from v1.7.
+
+WHY
+- A backup or a move to another computer should not mean copying hidden
+  details by hand. An encrypted export is a locked box. A plain one is a
+  postcard: anyone who finds it can read it.
+
+HOW
+- With encryption on, an encrypted export opens with the password and recovery
+  key you use now. With encryption off, you choose a password for the file and
+  get a recovery key for it.
+- The Windows file dialog loads a lot into a program and never gives it back.
+  So a second copy of the exe shows the dialog, hands over the chosen name and
+  ends. The app in the tray stays small. A lock closes the dialog too.
+- Export refuses to write over the app's own files.
+- The memory growth from v1.5 is traced. Windows keeps 5 to 7 small records of
+  48 bytes for each window opened over the panel, and frees them when the
+  panel closes. After 20, 200 or 400 windows the count was the same. Nothing
+  leaks, so no code changed.
+- tools/smoke-transfer.ps1, trace-growth.ps1 and manual.ps1 are new.
+
+MEASURED (same method as v1.6, 200 snippets)
+                                            off       on
+- Private working set at first start:       1.40 MB   1.39 MB
+- Private working set after 100 open/close: 2.32 MB   2.50 MB
+- Private working set after 500 open/close: 2.60 MB   not measured
+- Private working set after locking:        -         2.53 MB
+- After choosing a file for an export:      40 KB more than before it
+- CPU time over 15 idle seconds:            0 ms      0 ms
+- Exe size:                                 598 KB (v1.6: 508 KB)
+
+TESTED
+- 54 unit tests and 199 behavior checks pass. No known security problems in
+  the libraries (cargo audit).
+- All windows but the import and export messages were looked at with 125% and
+  150% scaling. 150% was simulated in a debug build.
+
+NOT TESTED
+- Pasting into a program that runs as administrator, a real sign-in with Start
+  with Windows, real sleep and lock (only simulated), and a clean Windows PC
+  with a USB stick.
+
+
+2. v1.6 - OPTIONAL ENCRYPTION (2026-12-22)
 ------------------------------------------
 
 WHAT CHANGED
@@ -72,7 +128,7 @@ MEASURED (same method as v1.5, 200 snippets)
 - Exe size:                                 508 KB (v1.5: 412 KB)
 
 
-2. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
+3. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
 ------------------------------------------------------------
 
 WHAT CHANGED
@@ -120,7 +176,7 @@ MEASURED (same method as v1.4)
 - Exe size:                                   412 KB
 
 
-3. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
+4. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
 -------------------------------------------
 
 WHAT CHANGED
@@ -164,7 +220,7 @@ MEASURED (same method as v1.3)
 - Exe size:                                   388 KB
 
 
-4. v1.3 - SEARCH AND PASTING (2026-12-22)
+5. v1.3 - SEARCH AND PASTING (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -202,7 +258,7 @@ MEASURED (same method as v1.2)
 - Exe size:                                   353 KB
 
 
-5. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+6. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
 --------------------------------------------------
 
 WHAT CHANGED
@@ -240,7 +296,7 @@ MEASURED (same method as v1.0, with 200 made-up snippets)
 - Exe size:                                  344 KB
 
 
-6. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+7. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -265,7 +321,7 @@ MEASURED (same method as v1.0)
 
 
 
-7. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+8. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED

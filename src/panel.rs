@@ -6,7 +6,7 @@
 
 use crate::combo::{self, Combo};
 use crate::form::*;
-use crate::library::{Captured, Library, is_same_group};
+use crate::library::{Captured, Imported, Library, Loose, is_same_group};
 use crate::opening::{open_library, report_save_error};
 use crate::search::Query;
 use crate::settings::{Keys, Settings};
@@ -190,6 +190,20 @@ pub fn store(editor: HWND, id: Option<u64>, snippet: Snippet, hotkey: Keys) -> b
         Some(id) => library.update(id, snippet, hotkey).map(|()| Some(id)),
         None => library.add(snippet, hotkey).map(Some),
     })
+}
+
+/// Adds snippets from another file. None: not saved, and the user was told.
+pub fn import(
+    owner: HWND,
+    found: Vec<Loose>,
+    is_taken: impl Fn(Combo) -> bool,
+) -> Option<Imported> {
+    let mut result = None;
+    change(owner, |library| {
+        result = Some(library.import(found, is_taken)?);
+        Ok(None)
+    });
+    result
 }
 
 /// False: not saved, and the user was told.
