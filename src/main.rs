@@ -3,9 +3,12 @@
 
 mod app;
 mod args;
+mod blanks;
+mod capture;
 mod clipboard;
 mod combo;
 mod editor;
+mod fill;
 mod folder;
 mod form;
 mod hotkeys;

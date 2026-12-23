@@ -37,31 +37,86 @@ impl Drop for Opened {
 /// Programs that record the clipboard, such as Windows clipboard history, skip
 /// contents that carry this mark. Password managers use it.
 const PRIVATE_MARK: &str = "ExcludeClipboardContentFromMonitorProcessing";
-/// Older or narrower marks with the same purpose.
-const OTHER_MARKS: [&str; 2] = ["CanIncludeInClipboardHistory", "Clipboard Viewer Ignore"];
+/// An older mark with the same purpose.
+const OLD_PRIVATE_MARK: &str = "Clipboard Viewer Ignore";
+/// Holds a number. Zero keeps the contents out of clipboard history.
+const HISTORY_CHOICE: &str = "CanIncludeInClipboardHistory";
 
 fn format(name: &str) -> u32 {
     unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) }
 }
 
-fn has_mark() -> bool {
-    [PRIVATE_MARK]
-        .into_iter()
-        .chain(OTHER_MARKS)
-        .any(|name| unsafe { IsClipboardFormatAvailable(format(name)) } != 0)
+fn is_present(name: &str) -> bool {
+    unsafe { IsClipboardFormatAvailable(format(name)) != 0 }
+}
+
+/// True if programs were asked not to record the contents. The clipboard must
+/// be open.
+unsafe fn is_private() -> bool {
+    is_present(PRIVATE_MARK)
+        || is_present(OLD_PRIVATE_MARK)
+        || is_present(HISTORY_CHOICE) && !unsafe { history_is_allowed() }
+}
+
+/// A choice that cannot be read counts as a no.
+unsafe fn history_is_allowed() -> bool {
+    unsafe {
+        let memory = GetClipboardData(format(HISTORY_CHOICE));
+        if memory.is_null() || GlobalSize(memory as _) < 4 {
+            return false;
+        }
+        let source = GlobalLock(memory as _);
+        if source.is_null() {
+            return false;
+        }
+        let choice = source.cast::<u32>().read_unaligned();
+        GlobalUnlock(memory as _);
+        choice != 0
+    }
 }
 
 /// Text from the clipboard.
 pub struct Text {
     pub text: String,
-    /// Carried one of the marks above.
+    /// Programs were asked not to record it.
     pub private: bool,
 }
 
 /// None if the clipboard holds no text or cannot be opened.
 pub fn get_text(owner: HWND) -> Option<Text> {
+    let _opened = Opened::new(owner).ok()?;
     unsafe {
-        let _opened = Opened::new(owner).ok()?;
+        Some(Text {
+            text: read_text()?,
+            private: is_private(),
+        })
+    }
+}
+
+pub enum Captured {
+    Text(String),
+    NoText,
+    /// Marked to stay out of clipboard history. The text was not read.
+    Private,
+    Busy,
+}
+
+/// Reads the text to save it as a snippet.
+pub fn capture(owner: HWND) -> Captured {
+    let Ok(_opened) = Opened::new(owner) else {
+        return Captured::Busy;
+    };
+    unsafe {
+        if is_private() {
+            return Captured::Private;
+        }
+        read_text().map_or(Captured::NoText, Captured::Text)
+    }
+}
+
+/// The clipboard must be open.
+unsafe fn read_text() -> Option<String> {
+    unsafe {
         let memory = GetClipboardData(CF_UNICODETEXT as u32);
         if memory.is_null() {
             return None;
@@ -75,10 +130,7 @@ pub fn get_text(owner: HWND) -> Option<Text> {
         let end = units.iter().position(|unit| *unit == 0);
         let text = String::from_utf16_lossy(&units[..end.unwrap_or(units.len())]);
         GlobalUnlock(memory as _);
-        Some(Text {
-            text,
-            private: has_mark(),
-        })
+        Some(text)
     }
 }
 

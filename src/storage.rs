@@ -3,7 +3,7 @@
 //! # File format
 //!
 //! ```json
-//! { "format": 2, "settings": {}, "snippets": [ { "id": 1, "data": {} } ] }
+//! { "format": 3, "settings": {}, "snippets": [ { "id": 1, "data": {} } ] }
 //! ```
 //!
 //! Each entry keeps its `id` outside `data` so that encryption (phase 6) can
@@ -13,7 +13,9 @@
 //! `sealed` string. Settings and each snippet's `hotkey` stay readable, because they
 //! are needed before unlocking.
 //!
-//! Format 1 (v1.2 and v1.3) had no settings or hotkeys. It is still read.
+//! Format 1 (v1.2 and v1.3) had no settings or hotkeys. Format 2 (v1.4) had no
+//! blanks and no keys for adding from the clipboard. Both are still read, and
+//! `upgrade` keeps their snippets and keys working as before.
 //!
 //! Any change to the format raises the number. This version refuses files with
 //! a higher number instead of dropping what it does not understand.
@@ -24,6 +26,7 @@
 //! backup, then the temporary file replaces the current one. A crash at any
 //! point leaves a complete current file.
 
+use crate::blanks;
 use crate::combo::Combo;
 use crate::settings::Settings;
 use crate::snippet::Snippet;
@@ -34,7 +37,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 pub const FILE: &str = "snippets.json";
 pub const BACKUP: &str = "snippets.json.bak";
 const TEMPORARY: &str = "snippets.json.tmp";
@@ -60,8 +63,7 @@ struct FileOut<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileIn {
-    #[serde(rename = "format")]
-    _format: u32,
+    format: u32,
     #[serde(default)]
     settings: Settings,
     snippets: Vec<Entry>,
@@ -131,10 +133,30 @@ fn parse(bytes: &[u8]) -> Result<Contents, LoadError> {
     if ids.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(LoadError::Damaged("two snippets share one id".into()));
     }
-    Ok(Contents {
+    let mut contents = Contents {
         settings: file.settings,
         entries: file.snippets,
-    })
+    };
+    if file.format < 3 {
+        upgrade(&mut contents);
+    }
+    Ok(contents)
+}
+
+/// Fills in what files before format 3 did not have.
+fn upgrade(contents: &mut Contents) {
+    for entry in &mut contents.entries {
+        // Text with braces was pasted as it is, so it must stay that way.
+        entry.data.has_blanks = !blanks::has_any(&entry.data.text);
+    }
+    // The new default keys may already belong to something else.
+    let add = contents.settings.keys.add.take();
+    let actions = contents.settings.keys.list();
+    let is_used = actions.iter().any(|(_, keys)| *keys == add)
+        || contents.entries.iter().any(|entry| entry.hotkey == add);
+    if !is_used {
+        contents.settings.keys.add = add;
+    }
 }
 
 fn read(path: &Path) -> Result<(Contents, u64), LoadError> {
@@ -299,6 +321,7 @@ pub mod tests {
                 text: text.into(),
                 group: "Tests".into(),
                 pinned: id.is_multiple_of(2),
+                has_blanks: id.is_multiple_of(3),
             },
         }
     }
@@ -386,8 +409,37 @@ pub mod tests {
     }
 
     #[test]
+    fn upgrading_keeps_old_snippets_and_keys_working() {
+        let old = |settings: &str, hotkey: &str| {
+            let entry = |id, more: &str, text: &str| {
+                format!(
+                    r#"{{"id":{id}{more},"data":{{"title":"","text":"{text}","group":"","pinned":false}}}}"#
+                )
+            };
+            let snippets = [entry(1, hotkey, "plain"), entry(2, "", "Hi {name}")].join(",");
+            parse(
+                format!(r#"{{"format":2,"settings":{settings},"snippets":[{snippets}]}}"#)
+                    .as_bytes(),
+            )
+            .unwrap()
+        };
+        let contents = old("{}", "");
+        assert!(contents.entries[0].data.has_blanks);
+        assert!(!contents.entries[1].data.has_blanks);
+        let add = Settings::default().keys.add;
+        assert!(add.is_some());
+        assert_eq!(contents.settings.keys.add, add);
+        for (settings, hotkey) in [
+            ("{}", r#","hotkey":"Ctrl+Alt+A""#),
+            (r#"{"keys":{"edit":"Ctrl+Alt+A"}}"#, ""),
+        ] {
+            assert_eq!(old(settings, hotkey).settings.keys.add, None);
+        }
+    }
+
+    #[test]
     fn newer_format_is_refused() {
-        let text = br#"{"format":3,"vault":{},"snippets":[{"id":1,"sealed":"x"}]}"#;
+        let text = br#"{"format":4,"vault":{},"snippets":[{"id":1,"sealed":"x"}]}"#;
         assert!(matches!(parse(text), Err(LoadError::Newer)));
     }
 

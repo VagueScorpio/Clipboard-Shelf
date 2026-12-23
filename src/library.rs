@@ -4,8 +4,19 @@
 use crate::combo::Combo;
 use crate::search::Query;
 use crate::settings::Settings;
-use crate::snippet::Snippet;
+use crate::snippet::{Snippet, title_from};
 use crate::storage::{Contents, Entry, SaveError, Store};
+
+/// What became of text from the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Captured {
+    New(u64),
+    /// A snippet with exactly this text was there already.
+    Exists(u64),
+}
+
+/// The group for text from the clipboard.
+const INBOX: &str = "Inbox";
 
 pub struct Library {
     store: Store,
@@ -70,12 +81,13 @@ impl Library {
     }
 
     /// Ids of matching snippets in display order: title matches first, then
-    /// pinned, then by title.
-    pub fn find(&self, query: &Query) -> Vec<u64> {
+    /// pinned, then by title. With a group, only snippets in it.
+    pub fn find(&self, query: &Query, group: Option<&str>) -> Vec<u64> {
         let mut found: Vec<_> = self
             .contents
             .entries
             .iter()
+            .filter(|entry| group.is_none_or(|group| is_same_group(group, &entry.data.group)))
             .filter_map(|entry| {
                 let data = &entry.data;
                 let rank = query.check(data)?;
@@ -84,6 +96,36 @@ impl Library {
             .collect();
         found.sort_unstable();
         found.into_iter().map(|(.., id)| id).collect()
+    }
+
+    /// Every group in use, by name. Letter case does not make a new group.
+    pub fn groups(&self) -> Vec<String> {
+        let entries = self.contents.entries.iter();
+        let mut groups: Vec<_> = entries
+            .map(|entry| &entry.data.group)
+            .filter(|group| !group.is_empty())
+            .map(|group| (group.to_lowercase(), group))
+            .collect();
+        groups.sort_unstable();
+        groups.dedup_by(|a, b| a.0 == b.0);
+        groups.into_iter().map(|(_, group)| group.clone()).collect()
+    }
+
+    /// Saves text from the clipboard, unless it is already here. Copied text
+    /// often has braces that are not blanks, so none are asked for.
+    pub fn capture(&mut self, text: String) -> Result<Captured, SaveError> {
+        let same = self.contents.entries.iter().find(|e| e.data.text == text);
+        if let Some(entry) = same {
+            return Ok(Captured::Exists(entry.id));
+        }
+        let snippet = Snippet {
+            title: title_from(&text),
+            text,
+            group: INBOX.into(),
+            pinned: false,
+            has_blanks: false,
+        };
+        self.add(snippet, None).map(Captured::New)
     }
 
     pub fn add(&mut self, snippet: Snippet, hotkey: Option<Combo>) -> Result<u64, SaveError> {
@@ -195,6 +237,10 @@ impl Library {
     }
 }
 
+pub fn is_same_group(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
+}
+
 /// Snippets that have a hotkey.
 pub fn hotkeys(contents: &Contents) -> Vec<(Combo, u64)> {
     let entries = contents.entries.iter();
@@ -219,6 +265,7 @@ mod tests {
             text: "sample".into(),
             group: String::new(),
             pinned,
+            has_blanks: false,
         }
     }
 
@@ -317,7 +364,41 @@ mod tests {
         ] {
             library.add(snippet(title, pinned), None).unwrap();
         }
-        assert_eq!(library.find(&Query::new("")), [3, 2, 1, 4]);
-        assert_eq!(library.find(&Query::new("a")), [2, 1, 4, 3]);
+        assert_eq!(library.find(&Query::new(""), None), [3, 2, 1, 4]);
+        assert_eq!(library.find(&Query::new("a"), None), [2, 1, 4, 3]);
+    }
+
+    #[test]
+    fn captured_text_goes_to_the_inbox_once() {
+        let folder = TestFolder::new();
+        let mut library = library(&folder);
+        let text = "\r\n  First {name} line \r\nsecond\r\n";
+        assert_eq!(library.capture(text.into()).unwrap(), Captured::New(1));
+        let saved = library.get(1).unwrap();
+        assert_eq!(saved.title, "First {name} line");
+        assert_eq!((saved.text.as_str(), saved.group.as_str()), (text, "Inbox"));
+        assert!(!saved.has_blanks && !saved.pinned);
+        assert_eq!(library.capture(text.into()).unwrap(), Captured::Exists(1));
+        assert_eq!(on_disk(&folder).len(), 1);
+        // Only an exact match counts.
+        assert_eq!(
+            library.capture(text.trim().into()).unwrap(),
+            Captured::New(2)
+        );
+    }
+
+    #[test]
+    fn groups_ignore_letter_case_and_filter_the_list() {
+        let folder = TestFolder::new();
+        let mut library = library(&folder);
+        for (title, group) in [("a", "work"), ("b", ""), ("c", "Email"), ("d", "Work")] {
+            let mut snippet = snippet(title, false);
+            snippet.group = group.into();
+            library.add(snippet, None).unwrap();
+        }
+        assert_eq!(library.groups(), ["Email", "Work"]);
+        assert_eq!(library.find(&Query::new(""), Some("WORK")), [1, 4]);
+        assert_eq!(library.find(&Query::new("d"), Some("work")), [4]);
+        assert_eq!(library.find(&Query::new(""), Some("gone")), [0; 0]);
     }
 }

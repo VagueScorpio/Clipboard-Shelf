@@ -22,6 +22,7 @@ const PINNED: i32 = 26;
 const HOTKEY_LABEL: i32 = 27;
 const HOTKEY: i32 = 28;
 const HOTKEY_HINT: i32 = 29;
+const BLANKS: i32 = 65;
 
 struct Editing {
     /// None while adding.
@@ -31,7 +32,7 @@ struct Editing {
 }
 
 thread_local! {
-    static FORM: Form = const { Form::new("ClipboardShelf.Editor", (480, 411), IDOK, layout) };
+    static FORM: Form = const { Form::new("ClipboardShelf.Editor", (480, 438), IDOK, layout) };
     static EDITING: RefCell<Option<Editing>> = const { RefCell::new(None) };
 }
 
@@ -43,7 +44,8 @@ pub fn register() -> bool {
     FORM.with(|form| form.register(Some(window_proc)))
 }
 
-pub fn open(owner: HWND, id: Option<u64>, original: Snippet, hotkey: Keys) {
+/// `groups` are the names to choose from.
+pub fn open(owner: HWND, id: Option<u64>, original: Snippet, hotkey: Keys, groups: &[String]) {
     let title = if id.is_some() {
         "Edit snippet"
     } else {
@@ -56,17 +58,15 @@ pub fn open(owner: HWND, id: Option<u64>, original: Snippet, hotkey: Keys) {
     }
     unsafe {
         set_text(GetDlgItem(window, TITLE), &original.title);
-        set_text(GetDlgItem(window, GROUP), &original.group);
+        let group = GetDlgItem(window, GROUP);
+        for name in groups {
+            SendMessageW(group, CB_ADDSTRING, 0, wide(name).as_ptr() as LPARAM);
+        }
+        set_text(group, &original.group);
         set_text(GetDlgItem(window, TEXT), &for_text_box(&original.text));
-        CheckDlgButton(
-            window,
-            PINNED,
-            if original.pinned {
-                BST_CHECKED
-            } else {
-                BST_UNCHECKED
-            },
-        );
+        for (id, on) in [(PINNED, original.pinned), (BLANKS, original.has_blanks)] {
+            CheckDlgButton(window, id, if on { BST_CHECKED } else { BST_UNCHECKED });
+        }
         EnableWindow(owner, 0);
     }
     keybox::set(window, HOTKEY, hotkey);
@@ -112,8 +112,8 @@ fn field(window: HWND, id: i32) -> String {
     get_text(unsafe { GetDlgItem(window, id) })
 }
 
-fn is_pinned(window: HWND) -> bool {
-    unsafe { IsDlgButtonChecked(window, PINNED) == BST_CHECKED }
+fn is_checked(window: HWND, id: i32) -> bool {
+    unsafe { IsDlgButtonChecked(window, id) == BST_CHECKED }
 }
 
 fn is_changed(window: HWND) -> bool {
@@ -122,7 +122,8 @@ fn is_changed(window: HWND) -> bool {
             let original = &editing.original;
             field(window, TITLE) != original.title
                 || field(window, GROUP) != original.group
-                || is_pinned(window) != original.pinned
+                || is_checked(window, PINNED) != original.pinned
+                || is_checked(window, BLANKS) != original.has_blanks
                 || keybox::get(window, HOTKEY) != editing.hotkey
                 || field(window, TEXT) != for_text_box(&original.text)
         })
@@ -153,7 +154,8 @@ fn save(window: HWND) {
         title,
         text,
         group: field(window, GROUP).trim().to_owned(),
-        pinned: is_pinned(window),
+        pinned: is_checked(window, PINNED),
+        has_blanks: is_checked(window, BLANKS),
     };
     // On failure the editor stays open, so no typing is lost.
     if panel::store(window, id, snippet, keybox::get(window, HOTKEY)) {
@@ -171,7 +173,8 @@ fn add_controls(window: HWND) {
     add_control(window, "STATIC", "&Title", 0, 0, TITLE_LABEL);
     let title = add_control(window, "EDIT", "", edit, 0, TITLE);
     add_control(window, "STATIC", "&Group", 0, 0, GROUP_LABEL);
-    let group = add_control(window, "EDIT", "", edit, 0, GROUP);
+    let drop_down = WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32;
+    let group = add_control(window, "COMBOBOX", "", drop_down, 0, GROUP);
     add_control(window, "STATIC", "&Hotkey", 0, 0, HOTKEY_LABEL);
     keybox::add(window, HOTKEY);
     let hint = "Click and press keys. Works in tray mode.";
@@ -179,6 +182,8 @@ fn add_controls(window: HWND) {
     add_control(window, "STATIC", "Te&xt", 0, 0, TEXT_LABEL);
     let body = add_control(window, "EDIT", "", text, 0, TEXT);
     let check = WS_TABSTOP | BS_AUTOCHECKBOX as u32;
+    let blanks = "Has &blanks: ask for {name} before pasting. {{name}} stays as {name}.";
+    add_control(window, "BUTTON", blanks, check, 0, BLANKS);
     add_control(window, "BUTTON", "&Pin to the top", check, 0, PINNED);
     let default = WS_TABSTOP | BS_DEFPUSHBUTTON as u32;
     add_control(window, "BUTTON", "&Save", default, 0, IDOK);
@@ -187,7 +192,7 @@ fn add_controls(window: HWND) {
         let hint = wide("Leave blank to use the first line of the text");
         SendMessageW(title, EM_SETCUEBANNER, 1, hint.as_ptr() as LPARAM);
         SendMessageW(title, EM_LIMITTEXT, 200, 0);
-        SendMessageW(group, EM_LIMITTEXT, 100, 0);
+        SendMessageW(group, CB_LIMITTEXT, 100, 0);
         // Zero lifts the default limit of 32,767 characters.
         SendMessageW(body, EM_LIMITTEXT, 0, 0);
     }
@@ -207,6 +212,9 @@ fn layout(window: HWND, dpi: u32) {
         place(window, id, left, y, wide, row);
         y += row + gap;
     }
+    // A drop-down selects its text when it is resized, which looks as if it had
+    // the keyboard. A start of -1 selects nothing.
+    unsafe { SendMessageW(GetDlgItem(window, GROUP), CB_SETEDITSEL, 0, 0xFFFF) };
     let box_width = px(150);
     place(window, HOTKEY_LABEL, margin, y + nudge, label, row - nudge);
     place(window, HOTKEY, left, y, box_width, row);
@@ -223,7 +231,9 @@ fn layout(window: HWND, dpi: u32) {
     let (button_width, button_height) = (px(BUTTON_WIDTH), px(BUTTON_HEIGHT));
     let bottom = height - margin - button_height;
     place(window, TEXT_LABEL, margin, y + nudge, label, row - nudge);
-    place(window, TEXT, left, y, wide, bottom - gap - y);
+    let blanks = bottom - gap - px(20);
+    place(window, TEXT, left, y, wide, blanks - gap - y);
+    place(window, BLANKS, left, blanks, wide, px(20));
     let cancel = width - margin - button_width;
     let save = cancel - gap - button_width;
     place(
