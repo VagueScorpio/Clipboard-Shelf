@@ -107,7 +107,7 @@ impl Form {
             if window.is_null() {
                 return window;
             }
-            let dpi = GetDpiForWindow(window);
+            let dpi = dpi_of(window);
             let (width, height) = self.frame_size(dpi);
             let width = width.min(area.right - area.left);
             let height = height.min(area.bottom - area.top);
@@ -129,7 +129,7 @@ impl Form {
     /// Sets up controls that were added after `create`.
     pub fn refresh(&self, focus: i32) {
         let window = self.window.get();
-        let dpi = unsafe { GetDpiForWindow(window) };
+        let dpi = dpi_of(window);
         self.apply_scale(window, dpi);
         (self.layout)(window, dpi);
         self.last_focus.set(unsafe { GetDlgItem(window, focus) });
@@ -189,11 +189,11 @@ impl Form {
                 DM_GETDEFID => Some((DC_HASDEFID << 16 | self.default_button as u32) as LRESULT),
                 WM_CTLCOLORSTATIC => Some(GetSysColorBrush(COLOR_WINDOW) as LRESULT),
                 WM_SIZE => {
-                    (self.layout)(window, GetDpiForWindow(window));
+                    (self.layout)(window, dpi_of(window));
                     Some(0)
                 }
                 WM_GETMINMAXINFO => {
-                    let (width, height) = self.frame_size(GetDpiForWindow(window));
+                    let (width, height) = self.frame_size(dpi_of(window));
                     let info = &mut *(lparam as *mut MINMAXINFO);
                     info.ptMinTrackSize = POINT {
                         x: width,
@@ -276,6 +276,19 @@ impl Form {
 unsafe extern "system" fn set_font(control: HWND, font: LPARAM) -> i32 {
     unsafe { SendMessageW(control, WM_SETFONT, font as usize, 1) };
     1
+}
+
+/// The display scale of a window. 96 is 100%.
+pub fn dpi_of(window: HWND) -> u32 {
+    // Lets a debug build show how the windows look on another display.
+    #[cfg(debug_assertions)]
+    if let Some(dpi) = std::env::var("SHELF_DPI")
+        .ok()
+        .and_then(|dpi| dpi.parse().ok())
+    {
+        return dpi;
+    }
+    unsafe { GetDpiForWindow(window) }
 }
 
 pub fn scale(value: i32, dpi: u32) -> i32 {

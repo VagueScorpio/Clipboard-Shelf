@@ -108,7 +108,9 @@ impl Serialize for Entry {
 #[derive(Serialize)]
 struct FileOut<'a> {
     format: u32,
-    settings: &'a Settings,
+    /// Exported files have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<&'a Settings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vault: Option<&'a Vault>,
     snippets: &'a [Entry],
@@ -236,6 +238,30 @@ fn read(path: &Path) -> Result<(Contents, u64), LoadError> {
         _ => LoadError::Unreadable(error),
     })?;
     Ok((parse(&bytes)?, fingerprint(&bytes)))
+}
+
+/// Writes the snippets to a file that the user chose, without the settings.
+pub fn export(path: &Path, contents: &Contents) -> io::Result<()> {
+    let bytes = write_with(contents, None)?;
+    // Beside the file, so that a failure leaves an older export as it was.
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    let temporary = Path::new(&temporary);
+    let result = write_through(temporary, &bytes).and_then(|()| match read(temporary) {
+        Ok((found, _)) if found.vault == contents.vault && found.entries == contents.entries => {
+            replace(temporary, path)
+        }
+        _ => Err(io::Error::other("The file could not be read back.")),
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+/// Reads an exported file, or a `snippets.json` from any version.
+pub fn import(path: &Path) -> Result<Contents, LoadError> {
+    read(path).map(|(contents, _)| contents)
 }
 
 fn write_through(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -377,6 +403,14 @@ impl Store {
         Ok(())
     }
 
+    /// True for a file that the app itself writes.
+    pub fn owns(&self, path: &Path) -> bool {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let folder = |path: &Path| fs::canonicalize(path).ok();
+        name.to_lowercase().starts_with(FILE)
+            && path.parent().and_then(folder) == folder(&self.folder)
+    }
+
     /// Damaged files that were kept. They can hold readable snippets.
     pub fn kept_files(&self) -> Vec<PathBuf> {
         let files = fs::read_dir(&self.folder).into_iter().flatten().flatten();
@@ -410,9 +444,13 @@ impl Store {
 }
 
 fn write(contents: &Contents) -> io::Result<Vec<u8>> {
+    write_with(contents, Some(&contents.settings))
+}
+
+fn write_with(contents: &Contents, settings: Option<&Settings>) -> io::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(&FileOut {
         format: FORMAT,
-        settings: &contents.settings,
+        settings,
         vault: contents.vault.as_ref(),
         snippets: &contents.entries,
     })?;

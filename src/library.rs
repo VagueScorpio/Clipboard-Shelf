@@ -21,6 +21,24 @@ pub enum Captured {
     Exists(u64),
 }
 
+/// A snippet that is not in the library, and the hotkey it had.
+pub type Loose = (Snippet, Option<Combo>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Imported {
+    pub added: usize,
+    /// Hotkeys that were left out.
+    pub lost_keys: usize,
+}
+
+/// How an exported file is protected.
+pub enum Protection {
+    None,
+    /// As the library is now, with its password and recovery key.
+    Same,
+    New(Vault, Rc<Key>),
+}
+
 /// The group for text from the clipboard.
 const INBOX: &str = "Inbox";
 
@@ -121,37 +139,15 @@ impl Library {
     }
 
     fn protect(&mut self, vault: Option<Vault>, key: Option<Rc<Key>>) -> Result<(), SaveError> {
-        let change = |entry: &Entry| -> Result<Entry, SaveError> {
-            let unreadable = || io::Error::other("A snippet could not be decrypted.");
-            let snippet = self.read(entry).ok_or_else(unreadable)?;
-            let data = protect(key.as_deref(), entry.id, snippet.clone().into_owned())?;
-            let new = Entry {
-                id: entry.id,
-                hotkey: entry.hotkey,
-                data,
-            };
-            // Proof that nothing is lost, before the old file goes.
-            if let (Data::Sealed(sealed), Some(key)) = (&new.data, &key)
-                && open_snippet(key, &purpose(new.id), sealed).as_ref() != Some(&*snippet)
-            {
-                return Err(unreadable().into());
-            }
-            Ok(new)
-        };
         let contents = Contents {
             settings: self.contents.settings.clone(),
-            entries: self
-                .contents
-                .entries
-                .iter()
-                .map(change)
-                .collect::<Result<_, _>>()?,
+            entries: self.reseal(key.as_deref())?,
             vault,
         };
         let deleted = self.deleted.iter();
         let deleted = deleted
-            .map(|(at, entry)| Ok((*at, change(entry)?)))
-            .collect::<Result<_, SaveError>>()?;
+            .map(|(at, entry)| Ok((*at, self.reseal_one(entry, key.as_deref())?)))
+            .collect::<io::Result<_>>()?;
         let result = self.store.convert(&contents);
         if let Ok(()) | Err(SaveError::OldBackup(_)) = result {
             self.contents = contents;
@@ -159,6 +155,106 @@ impl Library {
             self.key = key;
         }
         result
+    }
+
+    /// Every entry with another protection. No key: plain.
+    fn reseal(&self, key: Option<&Key>) -> io::Result<Vec<Entry>> {
+        let entries = self.contents.entries.iter();
+        entries.map(|entry| self.reseal_one(entry, key)).collect()
+    }
+
+    fn reseal_one(&self, entry: &Entry, key: Option<&Key>) -> io::Result<Entry> {
+        let unreadable = || io::Error::other("A snippet could not be decrypted.");
+        let snippet = self.read(entry).ok_or_else(unreadable)?;
+        let data = protect(key, entry.id, snippet.clone().into_owned())?;
+        // Proof that nothing is lost, before the old file goes.
+        if let (Data::Sealed(sealed), Some(key)) = (&data, key)
+            && open_snippet(key, &purpose(entry.id), sealed).as_ref() != Some(&*snippet)
+        {
+            return Err(unreadable());
+        }
+        Ok(Entry {
+            id: entry.id,
+            hotkey: entry.hotkey,
+            data,
+        })
+    }
+
+    pub fn count(&self) -> usize {
+        self.contents.entries.len()
+    }
+
+    /// The snippets for an exported file, without the settings.
+    pub fn for_export(&self, protection: Protection) -> io::Result<Contents> {
+        let (vault, entries) = match protection {
+            Protection::Same => (self.contents.vault.clone(), self.contents.entries.clone()),
+            Protection::New(vault, key) => (Some(vault), self.reseal(Some(&key))?),
+            Protection::None => (None, self.reseal(None)?),
+        };
+        Ok(Contents {
+            settings: Settings::default(),
+            vault,
+            entries,
+        })
+    }
+
+    /// Leaves out snippets that are here already, and repeats in the list. Same
+    /// means the same title, text and group.
+    pub fn only_new(&self, found: Vec<Loose>) -> Vec<Loose> {
+        let is_same =
+            |a: &Snippet, b: &Snippet| a.text == b.text && a.title == b.title && a.group == b.group;
+        let here: Vec<_> = self.all().map(|(_, data)| data).collect();
+        let mut new: Vec<Loose> = Vec::with_capacity(found.len());
+        for (mut snippet, hotkey) in found {
+            // Only a file that was edited by hand can lack titles.
+            if snippet.title.trim().is_empty() {
+                snippet.title = title_from(&snippet.text);
+            }
+            if snippet.title.is_empty() {
+                snippet.title = "Untitled".into();
+            }
+            let is_here = here.iter().any(|other| is_same(other, &snippet))
+                || new.iter().any(|(other, _)| is_same(other, &snippet));
+            if !is_here {
+                new.push((snippet, hotkey));
+            }
+        }
+        new
+    }
+
+    /// Adds snippets from another file in one save. A hotkey stays only if its
+    /// keys are free here and `is_taken` agrees.
+    pub fn import(
+        &mut self,
+        found: Vec<Loose>,
+        is_taken: impl Fn(Combo) -> bool,
+    ) -> Result<Imported, SaveError> {
+        let before = self.contents.entries.len();
+        let mut id = self.next_id();
+        let mut result = Imported::default();
+        let add = || -> Result<(), SaveError> {
+            for (snippet, wanted) in found {
+                let hotkey = wanted.filter(|combo| !is_taken(*combo) && !self.is_used(*combo));
+                result.lost_keys += (hotkey != wanted) as usize;
+                let data = protect(self.key.as_deref(), id, snippet)?;
+                self.contents.entries.push(Entry { id, hotkey, data });
+                result.added += 1;
+                id += 1;
+            }
+            self.store.save(&self.contents)
+        };
+        if let Err(error) = add() {
+            self.contents.entries.truncate(before);
+            return Err(error);
+        }
+        Ok(result)
+    }
+
+    /// Counts deleted snippets too, so an undo cannot bring back a used id.
+    fn next_id(&self) -> u64 {
+        let deleted = self.deleted.iter().map(|(_, entry)| entry);
+        let used = self.contents.entries.iter().chain(deleted);
+        used.map(|entry| entry.id).max().map_or(1, |id| id + 1)
     }
 
     pub fn hotkey(&self, id: u64) -> Option<Combo> {
@@ -249,13 +345,7 @@ impl Library {
     }
 
     pub fn add(&mut self, snippet: Snippet, hotkey: Option<Combo>) -> Result<u64, SaveError> {
-        // Counts deleted snippets too, so an undo cannot bring back a used id.
-        let used = self
-            .contents
-            .entries
-            .iter()
-            .chain(self.deleted.iter().map(|(_, e)| e));
-        let id = used.map(|entry| entry.id).max().map_or(1, |id| id + 1);
+        let id = self.next_id();
         let data = protect(self.key.as_deref(), id, snippet)?;
         self.contents.entries.push(Entry { id, hotkey, data });
         self.store.save(&self.contents).inspect_err(|_| {
@@ -364,6 +454,20 @@ pub fn opens_all(contents: &Contents, key: &Key) -> bool {
     })
 }
 
+/// Opens every entry of a file. None: one of them cannot be opened.
+pub fn open_all(contents: Contents, key: Option<&Key>) -> Option<Vec<Loose>> {
+    let entries = contents.entries.into_iter();
+    entries
+        .map(|entry| {
+            let snippet = match entry.data {
+                Data::Plain(snippet) => snippet,
+                Data::Sealed(sealed) => open_snippet(key?, &purpose(entry.id), &sealed)?,
+            };
+            Some((snippet, entry.hotkey))
+        })
+        .collect()
+}
+
 /// Snippets that have a hotkey.
 pub fn hotkeys(contents: &Contents) -> Vec<(Combo, u64)> {
     let entries = contents.entries.iter();
@@ -408,6 +512,110 @@ mod tests {
         library.delete(a).unwrap();
         assert_eq!(on_disk(&folder), library.contents.entries);
         assert_eq!(library.contents.entries.len(), 1);
+    }
+
+    #[test]
+    fn export_and_import_with_each_protection() {
+        let (from, to) = (TestFolder::new(), TestFolder::new());
+        let mut library = library(&from);
+        let keys = |text: &str| Some(Combo::try_from(text.to_owned()).unwrap());
+        let mut first = snippet("secret one", true);
+        first.text = "secret 漢字\r\n{name}".into();
+        first.has_blanks = true;
+        library.add(first.clone(), keys("Ctrl+Alt+1")).unwrap();
+        library.add(snippet("secret two", false), None).unwrap();
+        let expected = vec![
+            (first, keys("Ctrl+Alt+1")),
+            (snippet("secret two", false), None),
+        ];
+
+        let path = to.0.join("export.json");
+        let (vault, key, _) = Vault::create("for the file").unwrap();
+        for protection in [Protection::None, Protection::New(vault, Rc::new(key))] {
+            let is_plain = matches!(protection, Protection::None);
+            let contents = library.for_export(protection).unwrap();
+            crate::storage::export(&path, &contents).unwrap();
+            let text = to.read("export.json");
+            assert_eq!(text.contains("secret"), is_plain);
+            assert!(!text.contains("settings"));
+            let read = crate::storage::import(&path).unwrap();
+            let key = read.vault.as_ref();
+            let key = key.map(|vault| vault.open("for the file").unwrap().unwrap());
+            assert_eq!(open_all(read, key.as_ref()), Some(expected.clone()));
+        }
+
+        // With encryption on, the file opens with the library's own password.
+        let (vault, key, _) = Vault::create("mine").unwrap();
+        library.encrypt(vault, Rc::new(key)).unwrap();
+        let contents = library.for_export(Protection::Same).unwrap();
+        crate::storage::export(&path, &contents).unwrap();
+        assert!(!to.read("export.json").contains("secret"));
+        let read = crate::storage::import(&path).unwrap();
+        assert!(open_all(read.clone(), None).is_none());
+        let key = read.vault.as_ref().unwrap().open("mine").unwrap().unwrap();
+        assert_eq!(open_all(read, Some(&key)), Some(expected));
+        // Nothing else is left beside the exported file.
+        assert_eq!(std::fs::read_dir(&to.0).unwrap().count(), 1);
+        assert!(library.store().owns(&from.0.join("SNIPPETS.json.bak")));
+        assert!(!library.store().owns(&path));
+        assert!(!library.store().owns(&to.0.join(FILE)));
+    }
+
+    #[test]
+    fn import_adds_only_what_is_new_and_all_or_nothing() {
+        let folder = TestFolder::new();
+        let mut library = library(&folder);
+        let keys = |text: &str| Some(Combo::try_from(text.to_owned()).unwrap());
+        library
+            .add(snippet("a", false), keys("Ctrl+Alt+1"))
+            .unwrap();
+        let mut untitled = snippet("", false);
+        untitled.text = "First line\nSecond".into();
+        let found = vec![
+            (snippet("a", true), keys("Ctrl+Alt+9")),
+            (snippet("b", true), keys("Ctrl+Alt+1")),
+            (snippet("c", false), keys("Ctrl+Alt+2")),
+            (snippet("c", false), None),
+            (snippet("d", false), keys("Ctrl+Alt+2")),
+            (snippet("e", false), keys("Ctrl+Alt+3")),
+            (untitled, None),
+        ];
+        let new = library.only_new(found);
+        assert_eq!(new.len(), 5);
+
+        let before = library.contents.clone();
+        folder.write(FILE, "changed by something else");
+        assert!(library.import(new.clone(), |_| false).is_err());
+        assert_eq!(library.contents, before);
+
+        let bytes = serde_json::to_string(&serde_json::json!({
+            "format": 4, "snippets": before.entries
+        }));
+        folder.write(FILE, &bytes.unwrap());
+        let mut library = Library::new(Store::new(folder.0.clone()), Contents::default(), None);
+        library.contents = library.store.load().unwrap();
+        let result = library.import(new, |combo| Some(combo) == keys("Ctrl+Alt+3"));
+        let expected = Imported {
+            added: 5,
+            lost_keys: 3,
+        };
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(on_disk(&folder), library.contents.entries);
+        let titles = library
+            .all()
+            .map(|(entry, data)| (data.title.clone(), entry.hotkey));
+        let title = |title: &str, hotkey| (title.to_owned(), hotkey);
+        assert_eq!(
+            titles.collect::<Vec<_>>(),
+            [
+                title("a", keys("Ctrl+Alt+1")),
+                title("b", None),
+                title("c", keys("Ctrl+Alt+2")),
+                title("d", None),
+                title("e", None),
+                title("First line", None),
+            ]
+        );
     }
 
     #[test]

@@ -17,20 +17,42 @@ use zeroize::Zeroizing;
 
 const SHORTEST: usize = 8;
 
+/// What a password is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// The app's own file.
+    Shelf,
+    /// An exported file.
+    Export,
+}
+
 /// The key, and true if the recovery key opened it. None: the user gave up.
 pub fn unlock(vault: &Vault) -> Option<(Rc<Key>, bool)> {
-    if let Some(key) = lock::key_for(vault) {
-        return Some((key, false));
+    match lock::key_for(vault) {
+        Some(key) => Some((key, false)),
+        None => ask_key(null_mut(), vault, Purpose::Shelf),
     }
+}
+
+/// Like `unlock`, for any encrypted file.
+pub fn ask_key(owner: HWND, vault: &Vault, purpose: Purpose) -> Option<(Rc<Key>, bool)> {
     let mut by_recovery = false;
     loop {
-        let note = match (by_recovery, editor::has_draft()) {
-            (true, _) => "Type the recovery key that you saved when you turned encryption on.",
-            (false, false) => "Your snippets are encrypted.",
-            (false, true) => "Your snippets are encrypted. Unlock to go on with your unsaved text.",
+        let note = match (by_recovery, purpose) {
+            (true, _) => "Type the recovery key that you saved for these snippets.",
+            (false, Purpose::Export) => {
+                "This file is encrypted. Type the password it was exported with."
+            }
+            (false, Purpose::Shelf) if editor::has_draft() => {
+                "Your snippets are encrypted. Unlock to go on with your unsaved text."
+            }
+            (false, Purpose::Shelf) => "Your snippets are encrypted.",
         };
         let prompt = Prompt {
-            title: "Unlock Clipboard Shelf",
+            title: match purpose {
+                Purpose::Shelf => "Unlock Clipboard Shelf",
+                Purpose::Export => "Import encrypted snippets",
+            },
             note,
             note_lines: 1,
             fields: if by_recovery {
@@ -47,7 +69,7 @@ pub fn unlock(vault: &Vault) -> Option<(Rc<Key>, bool)> {
             }),
         };
         let mut key = None;
-        let answer = prompt::show(null_mut(), &prompt, |typed| {
+        let answer = prompt::show(owner, &prompt, |typed| {
             let (found, name) = if by_recovery {
                 (vault.recover(&typed[0]), "recovery key")
             } else {
@@ -81,11 +103,14 @@ fn check_new(new: &str, again: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Turns encryption on for the open library.
-pub fn turn_on(owner: HWND) {
+/// Asks for a new password and shows the recovery key. None: the user stopped.
+pub fn new_vault(owner: HWND, purpose: Purpose) -> Option<(Vault, Rc<Key>)> {
     let mut made = None;
     let prompt = Prompt {
-        title: "Turn on encryption",
+        title: match purpose {
+            Purpose::Shelf => "Turn on encryption",
+            Purpose::Export => "Encrypt the exported file",
+        },
         note: "Choose a password of at least 8 characters. Several words are best.\r\n\
                You also get a recovery key, in case you forget the password. If you lose \
                both, nobody can open your snippets again.",
@@ -100,13 +125,21 @@ pub fn turn_on(owner: HWND) {
         made = Some(Vault::create(&typed[0]).map_err(|error| failed(&error))?);
         Ok(())
     });
-    let (Answer::Ok, Some((vault, key, recovery))) = (answer, made) else {
+    match (answer, made) {
+        (Answer::Ok, Some((vault, key, recovery)))
+            if show_recovery_key(owner, purpose, &recovery) =>
+        {
+            Some((vault, Rc::new(key)))
+        }
+        _ => None,
+    }
+}
+
+/// Turns encryption on for the open library.
+pub fn turn_on(owner: HWND) {
+    let Some((vault, key)) = new_vault(owner, Purpose::Shelf) else {
         return;
     };
-    if !show_recovery_key(owner, &recovery) {
-        return;
-    }
-    let key = Rc::new(key);
     let done = panel::with_library(|library| library.encrypt(vault.clone(), key.clone()));
     if !is_done(owner, done) {
         return;
@@ -117,13 +150,19 @@ pub fn turn_on(owner: HWND) {
 }
 
 /// False: the user stopped.
-fn show_recovery_key(owner: HWND, recovery: &Zeroizing<String>) -> bool {
+fn show_recovery_key(owner: HWND, purpose: Purpose, recovery: &Zeroizing<String>) -> bool {
+    let next = match purpose {
+        Purpose::Shelf => "Encryption starts when you choose \"I saved it\".",
+        Purpose::Export => "It is for the exported file only.",
+    };
+    let note = format!(
+        "Write this down or print it, and keep it away from this computer. It opens your \
+         snippets without the password. It is shown only now.\r\n{next}"
+    );
     loop {
         let prompt = Prompt {
             title: "Your recovery key",
-            note: "Write this down or print it, and keep it away from this computer. \
-                   It opens your snippets without the password. It is shown only now.\r\n\
-                   Encryption starts when you choose \"I saved it\".",
+            note: &note,
             note_lines: 4,
             fields: &["Recovery &key"],
             show: Some(recovery),
