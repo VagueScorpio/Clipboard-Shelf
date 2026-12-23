@@ -3,15 +3,76 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
-2. v1.4 - Hotkeys and Settings (2026-12-22)
-3. v1.3 - Search and pasting (2026-12-22)
-4. v1.2 - Snippet storage and editing (2026-12-22)
-5. v1.1 - Keyboard focus fix (2026-12-22)
-6. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.6 - Optional encryption (2026-12-22)
+2. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
+3. v1.4 - Hotkeys and Settings (2026-12-22)
+4. v1.3 - Search and pasting (2026-12-22)
+5. v1.2 - Snippet storage and editing (2026-12-22)
+6. v1.1 - Keyboard focus fix (2026-12-22)
+7. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
+1. v1.6 - OPTIONAL ENCRYPTION (2026-12-22)
+------------------------------------------
+
+WHAT CHANGED
+- Settings can turn encryption on and off and change the password. It is off
+  at first. Titles, text, groups and pins are encrypted, in the file and in
+  its backup.
+- A recovery key is shown once when you turn it on. It opens the snippets if
+  you forget the password, and then you can choose a new one. If both are
+  lost, nobody can open the snippets.
+- The app asks for the password when something needs the snippets: opening the
+  panel, a snippet hotkey, New snippet or Add from clipboard. A snippet hotkey
+  then still pastes into the window where you pressed it.
+- It locks from the tray menu, when Windows locks or sleeps, on exit, and
+  after 10 minutes without use (0 to 1440 in Settings, 0 is never).
+- Text that you were typing when it locks is not lost. It is kept encrypted in
+  memory and comes back after you unlock.
+- With encryption on, pasted text is marked to stay out of the Windows
+  clipboard history and off your other devices, and notifications leave out
+  the title, because Windows saves notifications on disk.
+- snippets.json has a new format, 4. Older files open and are converted at the
+  next save. v1.5 and older cannot open a converted file.
+
+WHY
+- Anyone who can open a plain file can read it. Encryption is like a safe for
+  the spice rack: the password opens it, and the recovery key is the spare.
+
+HOW
+- A random key encrypts each snippet by itself (XChaCha20-Poly1305). That key
+  is stored twice, locked with the password and with the recovery key
+  (Argon2id, 64 MB, 3 passes). All of it comes from the RustCrypto libraries.
+- While unlocked, only the key stays in memory. A snippet is decrypted when it
+  is shown, searched or pasted, and wiped after that. A lock wipes the key.
+- Argon2id's 64 MB is wiped and given back right after unlocking.
+- Turning it on or off writes a new file, reads it back to prove that it is
+  complete, and only then replaces the old file and the old backup. A test
+  stops at each step, as a crash would, and nothing is lost.
+- An encrypted snippet that something else changed is noticed, and the app
+  offers the backup.
+- Windows reports locking and sleeping. The idle time uses one timer that
+  fires once, so nothing runs in between.
+- tools/smoke-encryption.ps1 is new, and measure.ps1 has -Encrypted.
+
+LIMITS
+- Settings, hotkeys and the number and rough size of snippets stay readable.
+- Copies from before (synced folders, backups, deleted files) are not reached.
+- Windows' own text boxes and lists can leave text in memory after a lock. A
+  check found group names there. Text that was read before encryption was
+  turned on can also stay until the app is closed once.
+
+MEASURED (same method as v1.5, 200 snippets)
+                                            off       on
+- Private working set at first start:       1.34 MB   1.34 MB
+- Private working set after 100 open/close: 2.10 MB   2.39 MB
+- Private working set after locking:        -         2.42 MB
+- CPU time over 15 idle seconds:            0 ms      0 ms
+- Checking a password uses 64 MB for a moment.
+- Exe size:                                 508 KB (v1.5: 412 KB)
+
+
+2. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
 ------------------------------------------------------------
 
 WHAT CHANGED
@@ -59,7 +120,7 @@ MEASURED (same method as v1.4)
 - Exe size:                                   412 KB
 
 
-2. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
+3. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
 -------------------------------------------
 
 WHAT CHANGED
@@ -103,7 +164,7 @@ MEASURED (same method as v1.3)
 - Exe size:                                   388 KB
 
 
-3. v1.3 - SEARCH AND PASTING (2026-12-22)
+4. v1.3 - SEARCH AND PASTING (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -141,7 +202,7 @@ MEASURED (same method as v1.2)
 - Exe size:                                   353 KB
 
 
-4. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+5. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
 --------------------------------------------------
 
 WHAT CHANGED
@@ -179,7 +240,7 @@ MEASURED (same method as v1.0, with 200 made-up snippets)
 - Exe size:                                  344 KB
 
 
-5. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+6. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -204,7 +265,7 @@ MEASURED (same method as v1.0)
 
 
 
-6. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+7. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED

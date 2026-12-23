@@ -93,7 +93,7 @@ static class P { [STAThread] static void Main(string[] a) {
     Select-Only 'alpha'
     Press @($CTRL) 0x50
     Check 'Ctrl+P pins the snippet' ((File-Json).snippets[0].data.pinned)
-    Check 'Saving writes the new format and keeps every snippet' ((File-Json).format -eq 3 -and @((File-Json).snippets).Count -eq 2)
+    Check 'Saving writes the new format and keeps every snippet' ((File-Json).format -eq 4 -and @((File-Json).snippets).Count -eq 2)
     Press @($CTRL) 0x50
     Press @($CTRL) 0x44
     Check 'Ctrl+D deletes it' (@((File-Json).snippets).Count -eq 1)

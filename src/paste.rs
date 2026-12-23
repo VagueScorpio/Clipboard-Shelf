@@ -107,7 +107,9 @@ pub fn is_busy() -> bool {
 
 /// Puts a snippet on the clipboard. With `keep_earlier`, the text that was there
 /// comes back after the paste.
-pub fn copy(owner: HWND, text: &str, keep_earlier: bool) -> io::Result<()> {
+///
+/// With `private`, Windows keeps it out of clipboard history and other devices.
+pub fn copy(owner: HWND, text: &str, keep_earlier: bool, private: bool) -> io::Result<()> {
     unsafe { KillTimer(app::host(), RESTORE_TIMER) };
     let waiting = EARLIER.take();
     let earlier = match waiting {
@@ -116,7 +118,7 @@ pub fn copy(owner: HWND, text: &str, keep_earlier: bool) -> io::Result<()> {
         Some(waiting) if waiting.sequence == clipboard::sequence() => Some(waiting.content),
         _ => clipboard::get_text(owner),
     };
-    clipboard::set_text(owner, text, false)?;
+    clipboard::set_text(owner, text, private)?;
     EARLIER.set(earlier.map(|content| Earlier {
         content,
         sequence: clipboard::sequence(),

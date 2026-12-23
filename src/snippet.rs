@@ -1,6 +1,7 @@
 //! One snippet, and the small text rules that go with it.
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,35 +26,57 @@ pub fn title_from(text: &str) -> String {
         .unwrap_or_default();
     // Tabs and other control characters would show as boxes in the list.
     let clean = |c: char| if c.is_control() { ' ' } else { c };
+    // Room for all of it, because growing would leave copies in memory.
+    let mut title = String::with_capacity(4 * TITLE_LENGTH);
     if line.chars().count() <= TITLE_LENGTH {
-        return line.chars().map(clean).collect();
+        title.extend(line.chars().map(clean));
+        return title;
     }
-    let start: String = line.chars().take(TITLE_LENGTH - 1).map(clean).collect();
-    format!("{}…", start.trim_end())
+    title.extend(line.chars().take(TITLE_LENGTH - 1).map(clean));
+    title.truncate(title.trim_end().len());
+    title.push('…');
+    title
 }
 
 /// Windows text boxes only break lines at CR LF.
-pub fn for_text_box(text: &str) -> String {
-    // Text boxes stop at a zero character, so show a stand-in for it.
-    text.replace('\0', "\u{2400}")
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\n', "\r\n")
+///
+/// Made in one piece and wiped when dropped, so that no copies stay in memory.
+pub fn for_text_box(text: &str) -> Zeroizing<String> {
+    let extra = text.bytes().filter(|byte| b"\0\r\n".contains(byte)).count();
+    let mut shown = Zeroizing::new(String::with_capacity(text.len() + 2 * extra));
+    let mut before = ' ';
+    for character in text.chars() {
+        match character {
+            // Text boxes stop at a zero character, so show a stand-in for it.
+            '\0' => shown.push('\u{2400}'),
+            '\n' if before == '\r' => {}
+            '\r' | '\n' => shown.push_str("\r\n"),
+            other => shown.push(other),
+        }
+        before = character;
+    }
+    shown
 }
 
 /// Turns text box contents back into snippet text.
 ///
 /// Unchanged text keeps its original bytes. Edited text keeps the original's
 /// line ending style where it had a single one.
-pub fn from_text_box(edited: String, original: &str) -> String {
+pub fn from_text_box(mut edited: Zeroizing<String>, original: &str) -> String {
     if edited == for_text_box(original) {
         return original.to_owned();
     }
-    let has_plain_lf = original.replace("\r\n", "").contains('\n');
-    if has_plain_lf && !original.contains('\r') {
-        edited.replace("\r\n", "\n")
+    if original.contains('\n') && !original.contains('\r') {
+        let mut text = String::with_capacity(edited.len());
+        for (at, line) in edited.split("\r\n").enumerate() {
+            if at > 0 {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        text
     } else {
-        edited
+        std::mem::take(&mut *edited)
     }
 }
 
@@ -92,10 +115,19 @@ mod tests {
         }
     }
 
+    fn typed(text: &str) -> Zeroizing<String> {
+        Zeroizing::new(text.to_owned())
+    }
+
     #[test]
     fn edited_text_keeps_line_ending_style() {
-        assert_eq!(from_text_box("a\r\nb\r\nc".into(), "a\nb"), "a\nb\nc");
-        assert_eq!(from_text_box("a\r\nb\r\nc".into(), "a\r\nb"), "a\r\nb\r\nc");
-        assert_eq!(from_text_box("a\r\nb".into(), ""), "a\r\nb");
+        assert_eq!(from_text_box(typed("a\r\nb\r\nc"), "a\nb"), "a\nb\nc");
+        assert_eq!(from_text_box(typed("a\r\nb\r\nc"), "a\r\nb"), "a\r\nb\r\nc");
+        assert_eq!(from_text_box(typed("a\r\nb"), ""), "a\r\nb");
+        // Mixed line ends have no single style to keep.
+        assert_eq!(
+            from_text_box(typed("a\r\nb\r\nc"), "a\nb\r\n"),
+            "a\r\nb\r\nc"
+        );
     }
 }

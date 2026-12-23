@@ -196,7 +196,7 @@ static class P { [STAThread] static void Main(string[] a) {
     Start-Shelf '--tray'; To-Target; Press @($CTRL, $ALT) 0x41
     Check 'An old snippet with braces pastes as before, and keeps its Ctrl+Alt+A' ((Pasted 'Hi {name}') -and -not (Test-Fill))
     Copy-Text 'after upgrade'; Host-Command 101; $j = [IO.File]::ReadAllText("$folder\snippets.json") | ConvertFrom-Json
-    Check 'The upgraded file keeps everything' ($j.format -eq 3 -and @($j.snippets).Count -eq 3 -and $j.snippets[0].hotkey -eq 'Ctrl+Alt+A' -and $null -eq $j.settings.keys.add -and $j.snippets[1].data.has_blanks -and -not $j.snippets[0].data.has_blanks)
+    Check 'The upgraded file keeps everything' ($j.format -eq 4 -and @($j.snippets).Count -eq 3 -and $j.snippets[0].hotkey -eq 'Ctrl+Alt+A' -and $null -eq $j.settings.keys.add -and $j.snippets[1].data.has_blanks -and -not $j.snippets[0].data.has_blanks)
 } finally {
     foreach ($k in $CTRL, $ALT, $ENTER) { [Shelf]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
     if ([Shelf]::Host() -ne $zero) { Host-Command $CMD_EXIT }

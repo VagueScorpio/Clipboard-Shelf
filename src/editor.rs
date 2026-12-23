@@ -4,13 +4,16 @@
 use crate::form::*;
 use crate::settings::Keys;
 use crate::snippet::{Snippet, for_text_box, from_text_box, title_from};
+use crate::vault::{Bytes, Key, open_snippet, seal_snippet};
 use crate::win::{ask, get_text, set_text, show_error, wide};
 use crate::{hotkeys, keybox, panel};
 use std::cell::RefCell;
+use std::mem::take;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use zeroize::Zeroizing;
 
 const TITLE_LABEL: i32 = 20;
 const TITLE: i32 = 21;
@@ -31,7 +34,24 @@ struct Editing {
     hotkey: Keys,
 }
 
+/// Unsaved work from an editor that a lock closed. The text is encrypted.
+struct Kept {
+    id: Option<u64>,
+    hotkey: Keys,
+    sealed: Bytes,
+}
+
+/// The same after unlocking.
+pub struct Draft {
+    pub id: Option<u64>,
+    hotkey: Keys,
+    fields: Snippet,
+}
+
+const DRAFT: &str = "unsaved text";
+
 thread_local! {
+    static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
     static FORM: Form = const { Form::new("ClipboardShelf.Editor", (480, 438), IDOK, layout) };
     static EDITING: RefCell<Option<Editing>> = const { RefCell::new(None) };
 }
@@ -57,16 +77,11 @@ pub fn open(owner: HWND, id: Option<u64>, original: Snippet, hotkey: Keys, group
         return;
     }
     unsafe {
-        set_text(GetDlgItem(window, TITLE), &original.title);
         let group = GetDlgItem(window, GROUP);
         for name in groups {
             SendMessageW(group, CB_ADDSTRING, 0, wide(name).as_ptr() as LPARAM);
         }
-        set_text(group, &original.group);
-        set_text(GetDlgItem(window, TEXT), &for_text_box(&original.text));
-        for (id, on) in [(PINNED, original.pinned), (BLANKS, original.has_blanks)] {
-            CheckDlgButton(window, id, if on { BST_CHECKED } else { BST_UNCHECKED });
-        }
+        fill_fields(window, &original);
         EnableWindow(owner, 0);
     }
     keybox::set(window, HOTKEY, hotkey);
@@ -89,6 +104,67 @@ pub fn pretranslate(message: &MSG) -> bool {
         })
 }
 
+/// Encrypts what is typed, so that it survives a lock. The window stays open.
+pub fn keep_draft(key: &Key) {
+    let window = window();
+    if window.is_null() || !is_changed(window) {
+        return;
+    }
+    let id = EDITING.with_borrow(|editing| editing.as_ref().and_then(|editing| editing.id));
+    let fields = typed(window);
+    let hotkey = keybox::get(window, HOTKEY);
+    KEPT.set(
+        seal_snippet(key, DRAFT, &fields)
+            .ok()
+            .map(|sealed| Kept { id, hotkey, sealed }),
+    );
+}
+
+pub fn has_draft() -> bool {
+    KEPT.with_borrow(Option::is_some)
+}
+
+/// None: there is none, or it belongs to another file.
+pub fn take_draft(key: &Key) -> Option<Draft> {
+    let kept = KEPT.take()?;
+    Some(Draft {
+        id: kept.id,
+        hotkey: kept.hotkey,
+        fields: open_snippet(key, DRAFT, &kept.sealed)?,
+    })
+}
+
+/// Puts a draft into the open editor. It still counts as unsaved.
+pub fn show_draft(draft: &Draft) {
+    let window = window();
+    if !window.is_null() {
+        fill_fields(window, &draft.fields);
+        keybox::set(window, HOTKEY, draft.hotkey);
+    }
+}
+
+/// The fields as they are now.
+fn typed(window: HWND) -> Snippet {
+    let mut snippet = Snippet::default();
+    snippet.title = take(&mut *field(window, TITLE));
+    snippet.group = take(&mut *field(window, GROUP));
+    snippet.text = take(&mut *field(window, TEXT));
+    snippet.pinned = is_checked(window, PINNED);
+    snippet.has_blanks = is_checked(window, BLANKS);
+    snippet
+}
+
+fn fill_fields(window: HWND, snippet: &Snippet) {
+    unsafe {
+        set_text(GetDlgItem(window, TITLE), &snippet.title);
+        set_text(GetDlgItem(window, GROUP), &snippet.group);
+        set_text(GetDlgItem(window, TEXT), &for_text_box(&snippet.text));
+        for (id, on) in [(PINNED, snippet.pinned), (BLANKS, snippet.has_blanks)] {
+            CheckDlgButton(window, id, if on { BST_CHECKED } else { BST_UNCHECKED });
+        }
+    }
+}
+
 /// Closes the editor, asking first if there are changes. False: still open.
 pub fn try_close() -> bool {
     let window = window();
@@ -108,7 +184,7 @@ pub fn try_close() -> bool {
     true
 }
 
-fn field(window: HWND, id: i32) -> String {
+fn field(window: HWND, id: i32) -> Zeroizing<String> {
     get_text(unsafe { GetDlgItem(window, id) })
 }
 
@@ -120,8 +196,8 @@ fn is_changed(window: HWND) -> bool {
     EDITING.with_borrow(|editing| {
         editing.as_ref().is_some_and(|editing| {
             let original = &editing.original;
-            field(window, TITLE) != original.title
-                || field(window, GROUP) != original.group
+            *field(window, TITLE) != original.title
+                || *field(window, GROUP) != original.group
                 || is_checked(window, PINNED) != original.pinned
                 || is_checked(window, BLANKS) != original.has_blanks
                 || keybox::get(window, HOTKEY) != editing.hotkey

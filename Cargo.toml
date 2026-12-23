@@ -1,6 +1,6 @@
 [package]
 name = "clipboard-shelf"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 description = "Small portable Windows app that stores text snippets and pastes them on demand"
 license = "MIT"
@@ -12,6 +12,9 @@ name = "ClipboardShelf"
 path = "src/main.rs"
 
 [dependencies]
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4.4"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 windows-sys = { version = "0.101.0", features = [
@@ -25,7 +28,9 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
@@ -36,6 +41,7 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+zeroize = "1.9.2"
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -46,3 +52,14 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Unlocking must be quick, and this code is small.
+[profile.release.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
+chacha20.opt-level = 3
+poly1305.opt-level = 3
+
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3

@@ -13,6 +13,7 @@ public static class Shelf {
     public static void SetText(IntPtr w, string text) { SendText(w, 0xC, IntPtr.Zero, text); }
     public static string GetText(IntPtr w) { var b = new System.Text.StringBuilder(100000); ReadText(w, 0xD, (IntPtr)b.Capacity, b); return b.ToString(); }
     public static IntPtr Editor() { return FindWindowW("ClipboardShelf.Editor", IntPtr.Zero); }
+    public static IntPtr Find(string cls) { return FindWindowW(cls, IntPtr.Zero); }
     [DllImport("user32", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")] static extern IntPtr FindTitled(string cls, string title);
     public static IntPtr Picker() { return FindTitled("#32770", "Browse For Folder"); }
     public static IntPtr Box() { return FindTitled("#32770", "Clipboard Shelf"); }

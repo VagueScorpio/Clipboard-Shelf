@@ -75,18 +75,16 @@ pub fn names(text: &str) -> Vec<&str> {
 /// value are ordinary text.
 pub fn fill(text: &str, values: &[String]) -> String {
     let names = names(text);
-    let mut filled = String::with_capacity(text.len());
-    for piece in pieces(text) {
-        filled.push_str(match piece {
-            Piece::Text(text) => text,
-            Piece::Blank(name) => names
-                .iter()
-                .position(|other| is_same(other, name))
-                .and_then(|at| values.get(at))
-                .map_or("", String::as_str),
-        });
-    }
-    filled
+    let filled = pieces(text).into_iter().map(|piece| match piece {
+        Piece::Text(text) => text,
+        Piece::Blank(name) => names
+            .iter()
+            .position(|other| is_same(other, name))
+            .and_then(|at| values.get(at))
+            .map_or("", String::as_str),
+    });
+    // Joined in one piece, because growing would leave copies in memory.
+    filled.collect::<Vec<_>>().concat()
 }
 
 /// True if filling in would change the text.

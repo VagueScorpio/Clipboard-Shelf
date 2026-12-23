@@ -16,6 +16,7 @@ pub const CMD_ADD_CLIPBOARD: u32 = 101;
 pub const CMD_SETTINGS: u32 = 102;
 pub const CMD_PAUSE_HOTKEYS: u32 = 103;
 pub const CMD_EXIT: u32 = 104;
+pub const CMD_LOCK: u32 = 105;
 
 fn icon_data(host: HWND) -> NOTIFYICONDATAW {
     let mut data: NOTIFYICONDATAW = unsafe { zeroed() };
@@ -53,17 +54,22 @@ pub fn remove(host: HWND) {
 }
 
 /// Shows the menu at a screen position. The choice arrives as WM_COMMAND.
-pub fn show_menu(host: HWND, x: i32, y: i32, hotkeys_paused: bool) {
+pub fn show_menu(host: HWND, x: i32, y: i32, hotkeys_paused: bool, can_lock: bool) {
     let items = [
         (CMD_OPEN, "&Open"),
         (CMD_ADD_CLIPBOARD, "&Add from clipboard"),
         (CMD_SETTINGS, "&Settings"),
         (CMD_PAUSE_HOTKEYS, "&Pause hotkeys"),
+        (CMD_LOCK, "&Lock"),
         (CMD_EXIT, "E&xit"),
     ];
     unsafe {
         let menu = CreatePopupMenu();
         for (id, label) in items {
+            // Only while encryption is on and the password was given.
+            if id == CMD_LOCK && !can_lock {
+                continue;
+            }
             if id == CMD_EXIT {
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
             }

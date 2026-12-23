@@ -13,7 +13,7 @@ use crate::settings::{Keys, Settings};
 use crate::snippet::Snippet;
 use crate::storage::SaveError;
 use crate::win::{APP_NAME, get_text, set_text, show_error, wide};
-use crate::{app, blanks, capture, editor, fill, hotkeys, paste, settings_window, tray};
+use crate::{app, blanks, capture, editor, fill, hotkeys, lock, paste, settings_window, tray};
 use std::cell::RefCell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -24,6 +24,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use zeroize::{Zeroize, Zeroizing};
 
 const LIST: i32 = 10;
 const ADD: i32 = 11;
@@ -64,6 +65,13 @@ struct Open {
     group: Option<String>,
 }
 
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.groups.zeroize();
+        self.group.zeroize();
+    }
+}
+
 thread_local! {
     static FORM: Form = const { Form::new("ClipboardShelf.Panel", (702, 400), PASTE, layout) };
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -99,7 +107,6 @@ pub fn open() -> Opened {
         paste::stop_tracking();
         return Opened::Cancelled;
     };
-    app::contents_loaded(library.contents());
     OPEN.set(Some(Open {
         library,
         order: Vec::new(),
@@ -115,7 +122,43 @@ pub fn open() -> Opened {
     label_paste_button();
     refresh(window, None);
     FORM.with(Form::show);
+    restore_draft(window);
     Opened::Yes
+}
+
+/// Opens the editor again with text that was unsaved when the app locked.
+fn restore_draft(window: HWND) {
+    let Some(draft) = lock::key().and_then(|key| editor::take_draft(&key)) else {
+        return;
+    };
+    let found = OPEN.with_borrow(|open| {
+        let open = open.as_ref()?;
+        let original = draft.id.and_then(|id| open.library.get(id));
+        let hotkey = draft.id.and_then(|id| open.library.hotkey(id));
+        Some((original, hotkey, Zeroizing::new(open.groups.clone())))
+    });
+    if let Some((original, hotkey, groups)) = found {
+        // Its snippet is gone: save it as a new one.
+        let id = draft.id.filter(|_| original.is_some());
+        editor::open(window, id, original.unwrap_or_default(), hotkey, &groups);
+        editor::show_draft(&draft);
+    }
+}
+
+/// Runs something on the open library. None: the panel is closed.
+pub fn with_library<T>(action: impl FnOnce(&mut Library) -> T) -> Option<T> {
+    OPEN.with_borrow_mut(|open| open.as_mut().map(|open| action(&mut open.library)))
+}
+
+/// Closes the panel and every window over it, without asking. False: it was
+/// not open.
+pub fn close_now() -> bool {
+    let window = window();
+    if window.is_null() {
+        return false;
+    }
+    unsafe { DestroyWindow(window) };
+    true
 }
 
 /// Matches the hotkeys and the button to the snippets and settings.
@@ -184,12 +227,21 @@ pub fn store_captured(text: String) -> Option<capture::Answer> {
     let store = |library: &mut Library| {
         let captured = library.capture(text)?;
         let (Captured::New(id) | Captured::Exists(id)) = captured;
-        let title = library.get(id).map_or("", |snippet| &snippet.title);
-        answer = Some(match captured {
-            Captured::New(_) => capture::Answer::Added(format!("Added \"{title}\" to Inbox.")),
-            Captured::Exists(_) => capture::Answer::NotAdded(format!(
+        // Windows stores notifications on disk, so an encrypted title stays out.
+        let title = match library.vault() {
+            Some(_) => None,
+            None => library.get(id).map(|found| found.title.clone()),
+        };
+        let is_new = matches!(captured, Captured::New(_));
+        answer = Some(match (is_new, title) {
+            (true, Some(title)) => capture::Answer::Added(format!("Added \"{title}\" to Inbox.")),
+            (true, None) => capture::Answer::Added("Added to Inbox.".to_owned()),
+            (false, Some(title)) => capture::Answer::NotAdded(format!(
                 "Nothing was added. This text is already saved as \"{title}\"."
             )),
+            (false, None) => capture::Answer::NotAdded(
+                "Nothing was added. This text is already saved.".to_owned(),
+            ),
         });
         Ok(Some(id))
     };
@@ -200,7 +252,6 @@ pub fn store_captured(text: String) -> Option<capture::Answer> {
     } else {
         // The panel is usually closed, so read the snippets just for this.
         let mut library = open_library()?;
-        app::contents_loaded(library.contents());
         if let Err(error) = store(&mut library) {
             report_save_error(null_mut(), &error);
         }
@@ -264,7 +315,7 @@ fn show_groups(window: HWND) {
     let shown = unsafe { SendMessageW(list, CB_GETCURSEL, 0, 0) };
     let changed = OPEN.with_borrow_mut(|open| {
         let open = open.as_mut()?;
-        let groups = open.library.groups();
+        let mut groups = open.library.groups();
         let row = open.group.as_ref().and_then(|group| {
             let position = groups
                 .iter()
@@ -277,10 +328,12 @@ fn show_groups(window: HWND) {
         }
         let row = row.unwrap_or(0);
         if groups == open.groups && shown == row as isize {
+            groups.zeroize();
             return None;
         }
+        open.groups.zeroize();
         open.groups.clone_from(&groups);
-        Some((groups, row))
+        Some((Zeroizing::new(groups), row))
     });
     let Some((groups, row)) = changed else { return };
     unsafe {
@@ -368,13 +421,16 @@ struct Chosen {
     snippet: Snippet,
     will_paste: bool,
     keep_earlier: bool,
+    /// Keep the text out of clipboard history, because it is encrypted here.
+    private: bool,
 }
 
 impl Chosen {
     /// None: the snippet is gone.
     fn new(library: &Library, id: u64, will_paste: bool) -> Option<Chosen> {
         Some(Chosen {
-            snippet: library.get(id)?.clone(),
+            snippet: library.get(id)?,
+            private: library.vault().is_some(),
             will_paste,
             keep_earlier: will_paste && library.settings().restore_clipboard,
         })
@@ -382,22 +438,23 @@ impl Chosen {
 
     /// Copies the text, or opens the window for its blanks, which copies later.
     /// `target` is None if it was chosen in the panel. True: copied.
-    fn copy(self, target: Option<HWND>) -> std::io::Result<bool> {
-        let mut text = self.snippet.text;
+    fn copy(mut self, target: Option<HWND>) -> std::io::Result<bool> {
+        let mut text = Zeroizing::new(std::mem::take(&mut self.snippet.text));
         if self.snippet.has_blanks {
             if !blanks::names(&text).is_empty() {
                 let purpose = fill::Purpose {
                     will_paste: self.will_paste,
                     keep_earlier: self.keep_earlier,
+                    private: self.private,
                     target,
                 };
                 fill::open(&self.snippet.title, text, purpose);
                 return Ok(false);
             }
             // Double braces still turn into single ones.
-            text = blanks::fill(&text, &[]);
+            text = Zeroizing::new(blanks::fill(&text, &[]));
         }
-        paste::copy(app::host(), &text, self.keep_earlier).map(|()| true)
+        paste::copy(app::host(), &text, self.keep_earlier, self.private).map(|()| true)
     }
 }
 
@@ -447,6 +504,8 @@ pub fn paste_by_hotkey(id: u64) {
         }
         return;
     }
+    // Asked first, because the password window can come in between.
+    let target = paste::active_window();
     // The panel is usually closed, so read the snippets just for this.
     let is_open = OPEN.with_borrow(Option::is_some);
     let library = if is_open {
@@ -455,7 +514,6 @@ pub fn paste_by_hotkey(id: u64) {
         let Some(library) = open_library() else {
             return;
         };
-        app::contents_loaded(library.contents());
         Some(library)
     };
     let chosen = OPEN.with_borrow(|open| {
@@ -472,7 +530,6 @@ pub fn paste_by_hotkey(id: u64) {
         return;
     };
     let will_paste = chosen.will_paste;
-    let target = paste::active_window();
     match chosen.copy(Some(target)) {
         Ok(true) if will_paste => paste::begin_here(target, combo.key),
         Ok(true) => tray::notify(app::host(), paste::COPIED),
@@ -598,23 +655,25 @@ fn run(window: HWND, command: i32) {
         SETTINGS => {
             let found = OPEN.with_borrow(|open| {
                 let library = &open.as_ref()?.library;
-                Some((library.settings().clone(), library.file()))
+                Some((
+                    library.settings().clone(),
+                    library.vault().is_some(),
+                    library.file(),
+                ))
             });
-            if let Some((settings, file)) = found {
-                settings_window::open(window, &settings, &file);
+            if let Some((settings, is_encrypted, file)) = found {
+                settings_window::open(window, &settings, is_encrypted, &file);
             }
         }
         ADD => {
             let found = OPEN.with_borrow(|open| {
                 let open = open.as_ref()?;
-                Some((open.group.clone(), open.groups.clone()))
+                Some((open.group.clone(), Zeroizing::new(open.groups.clone())))
             });
             if let Some((group, groups)) = found {
-                let blank = Snippet {
-                    group: group.unwrap_or_default(),
-                    has_blanks: true,
-                    ..Snippet::default()
-                };
+                let mut blank = Snippet::default();
+                blank.group = group.unwrap_or_default();
+                blank.has_blanks = true;
                 editor::open(window, None, blank, None, &groups);
             }
         }
@@ -625,9 +684,9 @@ fn run(window: HWND, command: i32) {
                 let open = open.as_ref()?;
                 let library = &open.library;
                 Some((
-                    library.get(id)?.clone(),
+                    library.get(id)?,
                     library.hotkey(id),
-                    open.groups.clone(),
+                    Zeroizing::new(open.groups.clone()),
                 ))
             });
             if let Some((snippet, hotkey, groups)) = found {
@@ -799,7 +858,7 @@ unsafe fn notify(window: HWND, header: *const NMHDR) -> LRESULT {
                             0 if snippet.pinned => fill(
                                 item.pszText,
                                 item.cchTextMax,
-                                &format!("★ {}", snippet.title),
+                                &Zeroizing::new(format!("★ {}", snippet.title)),
                             ),
                             0 => fill(item.pszText, item.cchTextMax, &snippet.title),
                             _ => fill(item.pszText, item.cchTextMax, &snippet.group),

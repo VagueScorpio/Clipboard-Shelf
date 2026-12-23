@@ -1,11 +1,13 @@
 //! Matching snippets against what the user typed.
 
 use crate::snippet::Snippet;
+use crate::win::lower;
+use zeroize::Zeroizing;
 
 /// The typed words. A snippet matches if every word is in its title, group or
 /// text, in any order and any letter case.
 pub struct Query {
-    words: Vec<String>,
+    words: Vec<Zeroizing<String>>,
 }
 
 /// How well a snippet matches. Lower comes first.
@@ -19,12 +21,12 @@ pub enum Match {
 impl Query {
     pub fn new(typed: &str) -> Query {
         Query {
-            words: typed.split_whitespace().map(str::to_lowercase).collect(),
+            words: typed.split_whitespace().map(lower).collect(),
         }
     }
 
     pub fn check(&self, snippet: &Snippet) -> Option<Match> {
-        let title = snippet.title.to_lowercase();
+        let title = lower(&snippet.title);
         let mut missing = self
             .words
             .iter()
@@ -33,8 +35,8 @@ impl Query {
         if missing.peek().is_none() {
             return Some(Match::Title);
         }
-        let group = snippet.group.to_lowercase();
-        let text = snippet.text.to_lowercase();
+        let group = lower(&snippet.group);
+        let text = lower(&snippet.text);
         missing
             .all(|word| group.contains(word.as_str()) || text.contains(word.as_str()))
             .then_some(Match::Elsewhere)
