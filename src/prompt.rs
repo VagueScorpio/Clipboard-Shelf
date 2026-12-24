@@ -103,7 +103,7 @@ fn open(owner: HWND, prompt: &Prompt) -> HWND {
     NOTE_LINES.set(prompt.note_lines);
     ANSWER.set(None);
     let real_owner = if owner.is_null() {
-        app::panel_owner()
+        app::prompt_owner()
     } else {
         owner
     };

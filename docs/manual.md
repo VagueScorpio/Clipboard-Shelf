@@ -1,6 +1,6 @@
 ---
 title: Clipboard Shelf
-subtitle: User manual for version 1.8
+subtitle: User manual for version 1.9
 ---
 
 Clipboard Shelf keeps pieces of text that you use often, and pastes them when you ask. Think of a labeled spice rack: you put the jars on it yourself, and you take one when you need it.
@@ -48,11 +48,19 @@ Double-click the icon by the clock to open the panel. If you don't see it, click
 - **Open** shows the panel.
 - **Add from clipboard** saves the text on the clipboard.
 - **Settings** opens the settings.
+- **Import** and **Export** read and write a file with your snippets, see [Import and export](#import-and-export).
 - **Pause hotkeys** turns this app's hotkeys off until you choose it again.
 - **Lock** appears while encryption is on and unlocked.
 - **Exit** closes the app.
 
 Closing the panel does not end the app in this mode.
+
+## Minimize the panel
+
+The button with the short line at the top right puts the panel in the taskbar. Click it there to bring it back. The search box keeps what you typed. This works with and without the tray.
+
+- The panel is still open while it is minimized. Choosing a snippet pastes into the window you used last, then closes the panel as usual.
+- Minimizing is not locking. With encryption on, the app locks after the time without use, also when it is minimized.
 
 ## A key for open-as-needed mode
 
@@ -211,20 +219,34 @@ Choose **Turn off encryption** in Settings and type the password. The snippets a
 
 ## Export
 
-**Export** in Settings writes all your snippets to one file, for a backup or another computer. Your settings are not included. The app asks whether to encrypt the file:
+**Export** in Settings writes all your snippets to one file, for a backup or another computer. It is also in the tray menu. The file is a `.json` file, a common text format.
+
+First, the app asks what to include:
+
+- **Yes.** Snippets and settings: your options and the keys for each action. Choose this to move to another PC.
+- **No.** Only the snippets.
+
+**Start with Windows** is never in the file, because it belongs to one PC. Turn it on again there. The settings stay readable, even in an encrypted file.
+
+Then it asks whether to encrypt the file:
 
 - **Yes.** If encryption is on, the file opens with the password and recovery key that you use now, also if you change the password later. If it is off, you choose a password for the file and get a recovery key for it.
 - **No.** The file is plain text, like a postcard. Anyone who finds it can read it. The app warns you first.
 
 ## Import
 
-**Import** in Settings adds the snippets from such a file. It asks for the file's password if there is one, and tells you how many snippets are new before it adds them.
+**Import**, in Settings or the tray menu, adds the snippets from such a file. It asks for the file's password if there is one, and tells you how many snippets are new before it adds them.
 
-- Your own snippets and settings stay as they are.
+- Your own snippets stay as they are.
+- If the file has settings that differ from yours, the app asks. **Yes** replaces your settings. **No** adds only the snippets.
 - A snippet with the same title, text and group as one of yours is left out.
 - A hotkey is left out if you already use its keys.
 
 You can also import a `snippets.json` file from another copy of the app.
+
+Newer versions can read files from older ones. An older version may refuse a file from a newer one, and then changes nothing.
+
+You don't need export to update the app, see [Your files and backups](#your-files-and-backups). It is still a good moment for a backup.
 
 # Your files and backups
 

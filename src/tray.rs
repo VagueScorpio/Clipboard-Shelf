@@ -17,6 +17,8 @@ pub const CMD_SETTINGS: u32 = 102;
 pub const CMD_PAUSE_HOTKEYS: u32 = 103;
 pub const CMD_EXIT: u32 = 104;
 pub const CMD_LOCK: u32 = 105;
+pub const CMD_IMPORT: u32 = 106;
+pub const CMD_EXPORT: u32 = 107;
 
 fn icon_data(host: HWND) -> NOTIFYICONDATAW {
     let mut data: NOTIFYICONDATAW = unsafe { zeroed() };
@@ -59,6 +61,8 @@ pub fn show_menu(host: HWND, x: i32, y: i32, hotkeys_paused: bool, can_lock: boo
         (CMD_OPEN, "&Open"),
         (CMD_ADD_CLIPBOARD, "&Add from clipboard"),
         (CMD_SETTINGS, "&Settings"),
+        (CMD_IMPORT, "&Import..."),
+        (CMD_EXPORT, "Expo&rt..."),
         (CMD_PAUSE_HOTKEYS, "&Pause hotkeys"),
         (CMD_LOCK, "&Lock"),
         (CMD_EXIT, "E&xit"),

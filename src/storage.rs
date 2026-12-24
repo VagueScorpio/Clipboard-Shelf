@@ -120,10 +120,17 @@ struct FileOut<'a> {
 #[serde(deny_unknown_fields)]
 struct FileIn {
     format: u32,
-    #[serde(default)]
-    settings: Settings,
+    /// Exported files can have none.
+    settings: Option<Settings>,
     vault: Option<Vault>,
     snippets: Vec<Entry>,
+}
+
+/// What an exported file holds.
+pub struct Exported {
+    pub contents: Contents,
+    /// None: only the snippets were exported.
+    pub settings: Option<Settings>,
 }
 
 /// Everything the file holds.
@@ -181,6 +188,10 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 fn parse(bytes: &[u8]) -> Result<Contents, LoadError> {
+    parse_exported(bytes).map(|file| file.contents)
+}
+
+fn parse_exported(bytes: &[u8]) -> Result<Exported, LoadError> {
     let damaged = |error: serde_json::Error| LoadError::Damaged(error.to_string());
     // Notepad may add a byte order mark.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
@@ -203,15 +214,19 @@ fn parse(bytes: &[u8]) -> Result<Contents, LoadError> {
             "the encryption details do not fit".into(),
         ));
     }
+    let has_settings = file.settings.is_some();
     let mut contents = Contents {
-        settings: file.settings,
+        settings: file.settings.unwrap_or_default(),
         vault: file.vault,
         entries: file.snippets,
     };
     if file.format < 3 {
         upgrade(&mut contents);
     }
-    Ok(contents)
+    Ok(Exported {
+        settings: has_settings.then(|| contents.settings.clone()),
+        contents,
+    })
 }
 
 /// Fills in what files before format 3 did not have.
@@ -232,23 +247,32 @@ fn upgrade(contents: &mut Contents) {
     }
 }
 
-fn read(path: &Path) -> Result<(Contents, u64), LoadError> {
-    let bytes = fs::read(path).map_err(|error| match error.kind() {
+fn read_bytes(path: &Path) -> Result<Vec<u8>, LoadError> {
+    fs::read(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => LoadError::Missing,
         _ => LoadError::Unreadable(error),
-    })?;
+    })
+}
+
+fn read(path: &Path) -> Result<(Contents, u64), LoadError> {
+    let bytes = read_bytes(path)?;
     Ok((parse(&bytes)?, fingerprint(&bytes)))
 }
 
-/// Writes the snippets to a file that the user chose, without the settings.
-pub fn export(path: &Path, contents: &Contents) -> io::Result<()> {
-    let bytes = write_with(contents, None)?;
+/// Writes the snippets to a file that the user chose, with or without the
+/// settings.
+pub fn export(path: &Path, contents: &Contents, settings: Option<&Settings>) -> io::Result<()> {
+    let bytes = write_with(contents, settings)?;
     // Beside the file, so that a failure leaves an older export as it was.
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = Path::new(&temporary);
-    let result = write_through(temporary, &bytes).and_then(|()| match read(temporary) {
-        Ok((found, _)) if found.vault == contents.vault && found.entries == contents.entries => {
+    let result = write_through(temporary, &bytes).and_then(|()| match import(temporary) {
+        Ok(found)
+            if found.contents.vault == contents.vault
+                && found.contents.entries == contents.entries
+                && found.settings.as_ref() == settings =>
+        {
             replace(temporary, path)
         }
         _ => Err(io::Error::other("The file could not be read back.")),
@@ -260,8 +284,8 @@ pub fn export(path: &Path, contents: &Contents) -> io::Result<()> {
 }
 
 /// Reads an exported file, or a `snippets.json` from any version.
-pub fn import(path: &Path) -> Result<Contents, LoadError> {
-    read(path).map(|(contents, _)| contents)
+pub fn import(path: &Path) -> Result<Exported, LoadError> {
+    parse_exported(&read_bytes(path)?)
 }
 
 fn write_through(path: &Path, bytes: &[u8]) -> io::Result<()> {

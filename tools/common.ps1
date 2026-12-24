@@ -18,6 +18,8 @@ public static class Shelf {
     public static IntPtr Picker() { return FindTitled("#32770", "Browse For Folder"); }
     public static IntPtr Box() { return FindTitled("#32770", "Clipboard Shelf"); }
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32")] public static extern bool IsIconic(IntPtr w);
+    [DllImport("user32")] public static extern int GetWindowLongW(IntPtr w, int index);
     [DllImport("user32")] public static extern IntPtr GetWindow(IntPtr w, uint cmd);
     [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
     [DllImport("user32")] static extern uint GetGuiResources(IntPtr p, uint kind);
@@ -92,6 +94,10 @@ function Wait-Until([scriptblock]$Test, [int]$Ms = 5000) {
     return $false
 }
 function Test-PanelOpen { $p = [Shelf]::Panel(); $p -ne [IntPtr]::Zero -and [Shelf]::IsWindowVisible($p) }
+function Test-Minimized { [Shelf]::IsIconic([Shelf]::Panel()) }
+# What the minimize button and the taskbar button send.
+function Minimize-Panel { Send-Shelf ([Shelf]::Panel()) 0x112 0xF020; Wait-Until { Test-Minimized } }
+function Restore-Panel { Send-Shelf ([Shelf]::Panel()) 0x112 0xF120; Wait-Until { -not (Test-Minimized) } }
 function Test-PanelGone { [Shelf]::Panel() -eq [IntPtr]::Zero }
 function Send-Shelf($Window, $Message, $W = 0) {
     [void][Shelf]::PostMessageW($Window, $Message, [IntPtr]$W, [IntPtr]::Zero)

@@ -29,6 +29,7 @@ pub struct Form {
     pub default_button: i32,
     /// Places the controls. Called when the size or scale changes.
     pub layout: fn(HWND, u32),
+    style: u32,
     window: Cell<HWND>,
     font: Cell<HFONT>,
     /// The control to return the keyboard to when the window is active again.
@@ -47,10 +48,17 @@ impl Form {
             size: Cell::new(size),
             default_button,
             layout,
+            style: STYLE,
             window: Cell::new(null_mut()),
             font: Cell::new(null_mut()),
             last_focus: Cell::new(null_mut()),
         }
+    }
+
+    /// Adds the button that minimizes the window to the taskbar.
+    pub const fn with_minimize(mut self) -> Form {
+        self.style |= WS_MINIMIZEBOX;
+        self
     }
 
     /// The open window, or null.
@@ -94,7 +102,7 @@ impl Form {
                 EX_STYLE,
                 wide(self.class).as_ptr(),
                 wide(title).as_ptr(),
-                STYLE,
+                self.style,
                 area.left,
                 area.top,
                 0,
@@ -139,6 +147,15 @@ impl Form {
         unsafe {
             ShowWindow(self.window.get(), SW_SHOWNORMAL);
             SetForegroundWindow(self.window.get());
+        }
+    }
+
+    /// Brings the open window back from the taskbar if it is minimized.
+    pub fn restore(&self) {
+        unsafe {
+            if IsIconic(self.window.get()) != 0 {
+                ShowWindow(self.window.get(), SW_RESTORE);
+            }
         }
     }
 
@@ -189,7 +206,10 @@ impl Form {
                 DM_GETDEFID => Some((DC_HASDEFID << 16 | self.default_button as u32) as LRESULT),
                 WM_CTLCOLORSTATIC => Some(GetSysColorBrush(COLOR_WINDOW) as LRESULT),
                 WM_SIZE => {
-                    (self.layout)(window, dpi_of(window));
+                    // Minimized, it has no room to place anything in.
+                    if wparam as u32 != SIZE_MINIMIZED {
+                        (self.layout)(window, dpi_of(window));
+                    }
                     Some(0)
                 }
                 WM_GETMINMAXINFO => {
@@ -237,7 +257,7 @@ impl Form {
             right: scale(self.size.get().0, dpi),
             bottom: scale(self.size.get().1, dpi),
         };
-        unsafe { AdjustWindowRectExForDpi(&mut rect, STYLE, 0, EX_STYLE, dpi) };
+        unsafe { AdjustWindowRectExForDpi(&mut rect, self.style, 0, EX_STYLE, dpi) };
         (rect.right - rect.left, rect.bottom - rect.top)
     }
 

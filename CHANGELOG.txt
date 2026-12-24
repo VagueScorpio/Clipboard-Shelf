@@ -3,18 +3,73 @@ CLIPBOARD SHELF CHANGELOG
 
 TABLE OF CONTENTS
 -----------------
-1. v1.8 - Two display fixes (2026-12-23)
-2. v1.7 - Import, export, manual and first release (2026-12-22)
-3. v1.6 - Optional encryption (2026-12-22)
-4. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
-5. v1.4 - Hotkeys and Settings (2026-12-22)
-6. v1.3 - Search and pasting (2026-12-22)
-7. v1.2 - Snippet storage and editing (2026-12-22)
-8. v1.1 - Keyboard focus fix (2026-12-22)
-9. v1.0 - Tray, single instance and memory baseline (2026-12-22)
+1. v1.9 - Minimize, and settings in the export file (2026-12-23)
+2. v1.8 - Two display fixes (2026-12-23)
+3. v1.7 - Import, export, manual and first release (2026-12-22)
+4. v1.6 - Optional encryption (2026-12-22)
+5. v1.5 - Add from clipboard, blanks and groups (2026-12-22)
+6. v1.4 - Hotkeys and Settings (2026-12-22)
+7. v1.3 - Search and pasting (2026-12-22)
+8. v1.2 - Snippet storage and editing (2026-12-22)
+9. v1.1 - Keyboard focus fix (2026-12-22)
+10. v1.0 - Tray, single instance and memory baseline (2026-12-22)
 
 
-1. v1.8 - TWO DISPLAY FIXES (2026-12-23)
+1. v1.9 - MINIMIZE, AND SETTINGS IN THE EXPORT FILE (2026-12-23)
+-------------------------------------------------------------------
+
+WHAT CHANGED
+- The panel has a minimize button. It puts the panel in the taskbar, with or
+  without the tray. The taskbar button, the tray icon, the hotkey or starting
+  the app again brings it back.
+- In tray mode the open panel now has a taskbar button too.
+- Export asks whether to include your settings, or only the snippets.
+- Import offers the settings in a file if they differ from yours, and replaces
+  yours only if you say Yes.
+- Import and Export are also in the tray menu.
+- The file format is still 4. v1.7 and v1.8 can import files from v1.9 and
+  ignore the settings in them.
+
+WHY
+- The panel could only be open or closed, so it was in the way or gone.
+- Moving to another PC meant setting every option and key again.
+- Import and Export were only at the bottom of Settings, where they were easy
+  to miss.
+
+HOW
+- Windows gives no taskbar button to a window that another one owns. In tray
+  mode the hidden tray window owned the panel. Now nothing owns it.
+- Settings and snippets from a file are saved in one step, so a failure leaves
+  everything as it was. The settings go first, so that snippets can keep the
+  keys that the new settings leave free. If an action and a snippet that you
+  already have want the same keys, the snippet keeps them.
+- "Start with Windows" is not in the file, because it belongs to one PC.
+- Settings stay readable in an encrypted file, as in snippets.json.
+
+MEASURED (same method as v1.8, 200 snippets)
+                                            off       on
+- Private working set at first start:       1.39 MB   1.39 MB
+- Private working set after 100 open/close: 2.27 MB   2.40 MB
+- Private working set after locking:        -         2.43 MB
+- Private working set while minimized:      1.79 MB   not measured
+  (9 snippets, opened once)
+- CPU time over 15 idle seconds:            0 ms      16 ms (one clock tick)
+- Exe size:                                 602 KB (v1.8: 598 KB)
+
+TESTED
+- 55 unit tests and 222 behavior checks pass. No known security problems in the
+  libraries (cargo audit).
+- The taskbar button was seen and clicked in the real Windows 11 taskbar.
+- 50 pastes with v1.9 and 50 with v1.8, in turns: none was lost.
+- Tried by hand with the real mouse and keyboard, with Notepad: minimize,
+  paste, export, and import into a second, empty copy. One copy ran for
+  17.6 hours in the tray and still opened at once.
+
+NOT TESTED
+- Older Windows versions, and the points that v1.7 lists as not tested.
+
+
+2. v1.8 - TWO DISPLAY FIXES (2026-12-23)
 ----------------------------------------
 
 WHAT CHANGED
@@ -56,7 +111,7 @@ NOT TESTED
 - Older Windows versions, and the points that v1.7 lists as not tested.
 
 
-2. v1.7 - IMPORT, EXPORT, MANUAL AND FIRST RELEASE (2026-12-22)
+3. v1.7 - IMPORT, EXPORT, MANUAL AND FIRST RELEASE (2026-12-22)
 ---------------------------------------------------------------
 
 WHAT CHANGED
@@ -111,7 +166,7 @@ NOT TESTED
   with a USB stick.
 
 
-3. v1.6 - OPTIONAL ENCRYPTION (2026-12-22)
+4. v1.6 - OPTIONAL ENCRYPTION (2026-12-22)
 ------------------------------------------
 
 WHAT CHANGED
@@ -171,7 +226,7 @@ MEASURED (same method as v1.5, 200 snippets)
 - Exe size:                                 508 KB (v1.5: 412 KB)
 
 
-4. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
+5. v1.5 - ADD FROM CLIPBOARD, BLANKS AND GROUPS (2026-12-22)
 ------------------------------------------------------------
 
 WHAT CHANGED
@@ -219,7 +274,7 @@ MEASURED (same method as v1.4)
 - Exe size:                                   412 KB
 
 
-5. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
+6. v1.4 - HOTKEYS AND SETTINGS (2026-12-22)
 -------------------------------------------
 
 WHAT CHANGED
@@ -263,7 +318,7 @@ MEASURED (same method as v1.3)
 - Exe size:                                   388 KB
 
 
-6. v1.3 - SEARCH AND PASTING (2026-12-22)
+7. v1.3 - SEARCH AND PASTING (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -301,7 +356,7 @@ MEASURED (same method as v1.2)
 - Exe size:                                   353 KB
 
 
-7. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
+8. v1.2 - SNIPPET STORAGE AND EDITING (2026-12-22)
 --------------------------------------------------
 
 WHAT CHANGED
@@ -339,7 +394,7 @@ MEASURED (same method as v1.0, with 200 made-up snippets)
 - Exe size:                                  344 KB
 
 
-8. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
+9. v1.1 - KEYBOARD FOCUS FIX (2026-12-22)
 -----------------------------------------
 
 WHAT CHANGED
@@ -364,7 +419,7 @@ MEASURED (same method as v1.0)
 
 
 
-9. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
+10. v1.0 - TRAY, SINGLE INSTANCE AND MEMORY BASELINE (2026-12-22)
 ----------------------------------------------------------------
 
 WHAT CHANGED

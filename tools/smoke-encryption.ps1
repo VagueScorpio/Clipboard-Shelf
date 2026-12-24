@@ -84,6 +84,8 @@ static class P { [STAThread] static void Main(string[] a) {
     Type-In 0 'wrong password'; Answer-Prompt $OK
     Check 'A wrong password is refused' ((Box-Says '*password is wrong*') -and (Test-Prompt) -and (Test-PanelGone))
     Check 'The right one opens the panel' ((Unlock $first) -and (Wait-Until { Test-PanelOpen }) -and (Rows) -eq 2)
+    [void](Minimize-Panel); Lock-Now; $closed = Test-PanelGone; Host-Command $CMD_OPEN
+    Check 'A minimized panel locks too, and opening it asks for the password' ($closed -and (Unlock $first) -and (Wait-Until { Test-PanelOpen }) -and -not (Test-Minimized))
     Close-Panel; Lock-Now; To-Target; Press @($CTRL, $ALT) 0x77
     $asked = Wait-Prompt; $front = [Shelf]::GetForegroundWindow() -eq [Enc]::Prompt(); Type-In 0 $first; Press @() $ENTER
     Check 'A snippet hotkey asks first, then pastes where the keys were pressed' ($asked -and $front -and (Pasted $entries[0].data.text) -and (Test-PanelGone))

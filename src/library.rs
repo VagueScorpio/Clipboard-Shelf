@@ -3,7 +3,7 @@
 
 use crate::combo::Combo;
 use crate::search::Query;
-use crate::settings::Settings;
+use crate::settings::{ActionKeys, Settings};
 use crate::snippet::{Snippet, title_from};
 use crate::storage::{Contents, Data, Entry, SaveError, Store};
 use crate::vault::{Key, Vault, open_snippet, seal_snippet};
@@ -223,15 +223,26 @@ impl Library {
     }
 
     /// Adds snippets from another file in one save. A hotkey stays only if its
-    /// keys are free here and `is_taken` agrees.
+    /// keys are free here and `is_taken` agrees. `settings` replace the ones here,
+    /// but keys that a snippet here has stay with that snippet.
     pub fn import(
         &mut self,
         found: Vec<Loose>,
+        settings: Option<Settings>,
         is_taken: impl Fn(Combo) -> bool,
     ) -> Result<Imported, SaveError> {
         let before = self.contents.entries.len();
         let mut id = self.next_id();
         let mut result = Imported::default();
+        let old_settings = self.contents.settings.clone();
+        if let Some(mut settings) = settings {
+            settings.keys = ActionKeys::from_list(settings.keys.list().map(|(_, wanted)| {
+                let keys = wanted.filter(|combo| self.snippet_using(*combo, None).is_none());
+                result.lost_keys += (keys != wanted) as usize;
+                keys
+            }));
+            self.contents.settings = settings;
+        }
         let add = || -> Result<(), SaveError> {
             for (snippet, wanted) in found {
                 let hotkey = wanted.filter(|combo| !is_taken(*combo) && !self.is_used(*combo));
@@ -244,6 +255,7 @@ impl Library {
             self.store.save(&self.contents)
         };
         if let Err(error) = add() {
+            self.contents.settings = old_settings;
             self.contents.entries.truncate(before);
             return Err(error);
         }
@@ -534,11 +546,13 @@ mod tests {
         for protection in [Protection::None, Protection::New(vault, Rc::new(key))] {
             let is_plain = matches!(protection, Protection::None);
             let contents = library.for_export(protection).unwrap();
-            crate::storage::export(&path, &contents).unwrap();
+            crate::storage::export(&path, &contents, None).unwrap();
             let text = to.read("export.json");
             assert_eq!(text.contains("secret"), is_plain);
             assert!(!text.contains("settings"));
-            let read = crate::storage::import(&path).unwrap();
+            let file = crate::storage::import(&path).unwrap();
+            assert!(file.settings.is_none());
+            let read = file.contents;
             let key = read.vault.as_ref();
             let key = key.map(|vault| vault.open("for the file").unwrap().unwrap());
             assert_eq!(open_all(read, key.as_ref()), Some(expected.clone()));
@@ -548,9 +562,11 @@ mod tests {
         let (vault, key, _) = Vault::create("mine").unwrap();
         library.encrypt(vault, Rc::new(key)).unwrap();
         let contents = library.for_export(Protection::Same).unwrap();
-        crate::storage::export(&path, &contents).unwrap();
+        crate::storage::export(&path, &contents, Some(library.settings())).unwrap();
         assert!(!to.read("export.json").contains("secret"));
-        let read = crate::storage::import(&path).unwrap();
+        let file = crate::storage::import(&path).unwrap();
+        assert_eq!(file.settings.as_ref(), Some(library.settings()));
+        let read = file.contents;
         assert!(open_all(read.clone(), None).is_none());
         let key = read.vault.as_ref().unwrap().open("mine").unwrap().unwrap();
         assert_eq!(open_all(read, Some(&key)), Some(expected));
@@ -584,8 +600,12 @@ mod tests {
         assert_eq!(new.len(), 5);
 
         let before = library.contents.clone();
+        let other = Settings {
+            copy_only: true,
+            ..Settings::default()
+        };
         folder.write(FILE, "changed by something else");
-        assert!(library.import(new.clone(), |_| false).is_err());
+        assert!(library.import(new.clone(), Some(other), |_| false).is_err());
         assert_eq!(library.contents, before);
 
         let bytes = serde_json::to_string(&serde_json::json!({
@@ -594,7 +614,7 @@ mod tests {
         folder.write(FILE, &bytes.unwrap());
         let mut library = Library::new(Store::new(folder.0.clone()), Contents::default(), None);
         library.contents = library.store.load().unwrap();
-        let result = library.import(new, |combo| Some(combo) == keys("Ctrl+Alt+3"));
+        let result = library.import(new, None, |combo| Some(combo) == keys("Ctrl+Alt+3"));
         let expected = Imported {
             added: 5,
             lost_keys: 3,
@@ -616,6 +636,42 @@ mod tests {
                 title("First line", None),
             ]
         );
+    }
+
+    #[test]
+    fn imported_settings_come_first_but_never_take_a_snippets_keys() {
+        let folder = TestFolder::new();
+        let mut library = library(&folder);
+        let keys = |text: &str| Some(Combo::try_from(text.to_owned()).unwrap());
+        library
+            .add(snippet("mine", false), keys("Ctrl+Alt+1"))
+            .unwrap();
+        let mut settings = Settings {
+            lock_minutes: 3,
+            ..Settings::default()
+        };
+        settings.keys.open = keys("Ctrl+Alt+1");
+        settings.keys.new = keys("Ctrl+Alt+2");
+        let found = vec![
+            // Free in the file, because its settings use other keys for this.
+            (snippet("a", false), Settings::default().keys.new),
+            (snippet("b", false), keys("Ctrl+Alt+2")),
+        ];
+        let result = library.import(found, Some(settings.clone()), |_| false);
+        let expected = Imported {
+            added: 2,
+            lost_keys: 2,
+        };
+        assert_eq!(result.unwrap(), expected);
+        settings.keys.open = None;
+        assert_eq!(library.settings(), &settings);
+        let ids = [
+            (keys("Ctrl+Alt+1").unwrap(), 1),
+            (Settings::default().keys.new.unwrap(), 2),
+        ];
+        assert_eq!(hotkeys(library.contents()), ids);
+        let saved = Store::new(folder.0.clone()).load().unwrap();
+        assert_eq!(&saved, library.contents());
     }
 
     #[test]

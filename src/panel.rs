@@ -13,7 +13,9 @@ use crate::settings::{Keys, Settings};
 use crate::snippet::Snippet;
 use crate::storage::SaveError;
 use crate::win::{APP_NAME, get_text, set_text, show_error, wide};
-use crate::{app, blanks, capture, editor, fill, hotkeys, lock, paste, settings_window, tray};
+use crate::{
+    app, blanks, capture, editor, fill, hotkeys, lock, paste, settings_window, transfer, tray,
+};
 use std::cell::RefCell;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -42,6 +44,9 @@ const GROUP_LABEL: i32 = 64;
 /// These have no button, only keys.
 const PIN: i32 = 60;
 const COPY: i32 = 61;
+/// These are in the tray menu and in Settings.
+const IMPORT: i32 = 66;
+const EXPORT: i32 = 67;
 
 const CLIPBOARD_WIDTH: i32 = 126;
 
@@ -78,7 +83,9 @@ impl Drop for Open {
 }
 
 thread_local! {
-    static FORM: Form = const { Form::new("ClipboardShelf.Panel", (702, 400), PASTE, layout) };
+    static FORM: Form = const {
+        Form::new("ClipboardShelf.Panel", (702, 400), PASTE, layout).with_minimize()
+    };
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
 }
 
@@ -102,6 +109,7 @@ pub fn register() -> bool {
 pub fn open() -> Opened {
     if !window().is_null() {
         sync();
+        FORM.with(Form::restore);
         // The editor, if it is open, sits in front of the panel.
         unsafe { SetForegroundWindow(GetLastActivePopup(window())) };
         return Opened::Yes;
@@ -118,7 +126,7 @@ pub fn open() -> Opened {
         groups: Vec::new(),
         group: None,
     }));
-    let window = FORM.with(|form| form.create(APP_NAME, app::panel_owner(), null_mut(), SEARCH));
+    let window = FORM.with(|form| form.create(APP_NAME, null_mut(), null_mut(), SEARCH));
     if window.is_null() {
         OPEN.set(None);
         paste::stop_tracking();
@@ -197,17 +205,29 @@ pub fn store(editor: HWND, id: Option<u64>, snippet: Snippet, hotkey: Keys) -> b
     })
 }
 
-/// Adds snippets from another file. None: not saved, and the user was told.
+/// Adds snippets from another file and, if given, replaces the settings. None:
+/// not saved, and the user was told.
 pub fn import(
     owner: HWND,
     found: Vec<Loose>,
+    settings: Option<Settings>,
     is_taken: impl Fn(Combo) -> bool,
 ) -> Option<Imported> {
+    let has_settings = settings.is_some();
     let mut result = None;
     change(owner, |library| {
-        result = Some(library.import(found, is_taken)?);
+        result = Some(library.import(found, settings, is_taken)?);
         Ok(None)
     });
+    // Read back, because keys that were left out differ from the file.
+    if result.is_some()
+        && has_settings
+        && let Some(settings) = with_library(|library| library.settings().clone())
+    {
+        app::settings_saved(&settings);
+        sync();
+        settings_window::reload(&settings);
+    }
     result
 }
 
@@ -575,6 +595,14 @@ pub fn open_settings() {
     run(window(), SETTINGS);
 }
 
+pub fn import_file() {
+    run(window(), IMPORT);
+}
+
+pub fn export_file() {
+    run(window(), EXPORT);
+}
+
 fn will_paste() -> bool {
     app::is_tray_mode() && !copy_only()
 }
@@ -698,6 +726,8 @@ fn run(window: HWND, command: i32) {
             }
         }
         ADD_CLIPBOARD => capture::from_panel(window),
+        IMPORT => transfer::import(window),
+        EXPORT => transfer::export(window),
         EDIT => {
             let Some(id) = selected(window) else { return };
             let found = OPEN.with_borrow(|open| {

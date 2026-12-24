@@ -73,6 +73,11 @@ static class P { [STAThread] static void Main(string[] a) {
     Search 'beta'; Key $SEARCH 0x0D
     Check 'Enter pastes multi-line Unicode text into the last window' (Wait-Until { [Shelf]::GetText($box) -ceq $poem })
     Check 'The panel closes and the window is active again' ((Test-PanelGone) -and [Shelf]::GetForegroundWindow() -eq $form)
+    [Shelf]::SetText($box, ''); Open-Panel; [void](Minimize-Panel)
+    $back = Wait-Until { [Shelf]::GetForegroundWindow() -eq $form }
+    [void](Restore-Panel); [void][Shelf]::SetForegroundWindow([Shelf]::Panel()); Start-Sleep -Milliseconds 200
+    Search 'first'; Key $SEARCH 0x0D
+    Check 'After minimizing and restoring, Enter still pastes into the last window' ($back -and (Wait-Until { [Shelf]::GetText($box) -ceq 'first text' }) -and (Test-PanelGone))
     [Shelf]::SetText($box, '')
     foreach ($i in 1..20) { Open-Panel; Search 'first'; Key $SEARCH 0x0D; [void](Wait-Until { [Shelf]::GetText($box).Length -ge 10 * $i } 2000) }
     Check 'Twenty pastes in a row arrive once each' (Wait-Until { [Shelf]::GetText($box) -ceq ('first text' * 20) } 2000)
