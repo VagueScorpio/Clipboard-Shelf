@@ -13,7 +13,7 @@ Read the [user manual](docs/ClipboardShelf-Manual.docx) (Word) or see what chang
 - `ClipboardShelf.exe` shows the panel. Type to search, press Enter to copy. Then the app closes and you press Ctrl+V.
 - `ClipboardShelf.exe --tray` waits by the clock. Double-click the icon to open the panel. Right-click it for the menu. Enter pastes into the window you were using.
 
-To keep it by the clock, turn on "Stay in the system tray" in Settings.
+To keep it by the clock, turn on "Stay in the system tray" in Settings. The minimize button puts the panel in the taskbar, with or without the tray.
 
 | Keys | What they do |
 |---|---|
@@ -65,7 +65,7 @@ The method is Argon2id for the password and XChaCha20-Poly1305 for the data, bot
 
 ## Import and export
 
-Both are in Settings. Export writes all snippets to one file, encrypted or plain, and warns before plain. Import adds the snippets you do not have yet and leaves your own snippets and settings as they are.
+Both are in Settings and in the tray menu. Export writes all snippets to one JSON file, with or without your settings, encrypted or plain, and warns before plain. Import adds the snippets you do not have yet. If the file has settings that differ from yours, it asks before replacing them.
 
 ## Where things are kept
 

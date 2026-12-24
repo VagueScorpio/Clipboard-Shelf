@@ -60,6 +60,18 @@ pub fn open(owner: HWND, settings: &Settings, is_encrypted: bool, file: &Path) {
         show_error(owner, "Windows could not open Settings.");
         return;
     }
+    show_settings(window, settings);
+    let file = format!(
+        "The snippets and settings are saved in:\r\n{}",
+        file.display()
+    );
+    set_text(unsafe { GetDlgItem(window, NOTE) }, &file);
+    show_encryption(window, is_encrypted);
+    unsafe { EnableWindow(owner, 0) };
+    FORM.with(Form::show);
+}
+
+fn show_settings(window: HWND, settings: &Settings) {
     // Shows what the app does now, which --tray can set without the option.
     check(window, TRAY, app::is_tray_mode());
     check(window, STARTUP, startup::is_on());
@@ -69,19 +81,16 @@ pub fn open(owner: HWND, settings: &Settings, is_encrypted: bool, file: &Path) {
     for (id, (_, keys)) in (KEY_BOXES..).zip(settings.keys.list()) {
         keybox::set(window, id, keys);
     }
-    let file = format!(
-        "The snippets and settings are saved in:\r\n{}",
-        file.display()
-    );
     let minutes = settings.lock_minutes.to_string();
-    unsafe {
-        set_text(GetDlgItem(window, NOTE), &file);
-        set_text(GetDlgItem(window, LOCK_MINUTES), &minutes);
-    }
-    show_encryption(window, is_encrypted);
+    set_text(unsafe { GetDlgItem(window, LOCK_MINUTES) }, &minutes);
     enable_tray_options(window);
-    unsafe { EnableWindow(owner, 0) };
-    FORM.with(Form::show);
+}
+
+/// Shows settings that came from a file, if the window is open.
+pub fn reload(settings: &Settings) {
+    if !window().is_null() {
+        show_settings(window(), settings);
+    }
 }
 
 fn show_encryption(window: HWND, is_on: bool) {

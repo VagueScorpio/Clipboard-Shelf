@@ -25,6 +25,12 @@ try {
     foreach ($state in 0, 1) { [void][Shelf]::SendMessageW($panel, 6, [IntPtr]$state, [IntPtr]::Zero) }
     Check 'Focus returns after switching away and back' ([Shelf]::Focus($panel) -eq $box)
     Check 'Enter has a default button' ([Shelf]::SendMessageW($panel, 0x400, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64() -eq 0x534B0010)
+    Check 'The panel has a minimize button and a taskbar button' (([Shelf]::GetWindowLongW($panel, -16) -band 0x20000) -and [Shelf]::GetWindow($panel, 4) -eq [IntPtr]::Zero -and -not ([Shelf]::GetWindowLongW($panel, -20) -band 0x80))
+    $before = [Shelf]::Focus($panel); $min = Minimize-Panel; Start-Sleep -Milliseconds 300
+    Check 'Minimizing keeps the panel and the app' ($min -and [Shelf]::Panel() -eq $panel -and -not $a.HasExited)
+    Check 'The taskbar button brings it back, ready to type' ((Restore-Panel) -and (Wait-Until { [Shelf]::Focus($panel) -eq $box } 1000))
+    [void](Minimize-Panel); $again = Start-Shelf
+    Check 'Launching again brings a minimized panel back' ((Wait-Until { -not (Test-Minimized) }) -and [Shelf]::Panel() -eq $panel -and (Wait-Until { [Shelf]::Focus($panel) -eq $box } 1000) -and $again.WaitForExit(5000))
     Send-Shelf ([Shelf]::Panel()) 0x100 0x1B   # Esc key down
     Check 'Esc closes the panel and nothing stays running' ($a.WaitForExit(5000) -and $a.ExitCode -eq 0)
 
@@ -40,10 +46,14 @@ try {
     $d = Start-Shelf
     Check 'Tray: launching again opens the panel' (Wait-Until { Test-PanelOpen })
     Check 'Tray: the second copy exits' ($d.WaitForExit(5000) -and $d.ExitCode -eq 0)
-    $owner = [Shelf]::GetWindow([Shelf]::Panel(), 4)
-    Check 'Tray: panel is owned, so it has no taskbar button' ($owner -eq [Shelf]::Host())
+    Check 'Tray: the open panel has a taskbar button too' ([Shelf]::GetWindow([Shelf]::Panel(), 4) -eq [IntPtr]::Zero)
+    $min = Minimize-Panel; Send-Shelf ([Shelf]::Host()) $WM_COMMAND $CMD_OPEN
+    Check 'Tray: Open brings a minimized panel back' ($min -and (Wait-Until { -not (Test-Minimized) }))
+    foreach ($i in 1..50) { [void](Minimize-Panel); [void](Restore-Panel) }
+    Check 'Tray: fifty rounds of minimizing leave it working' ((Test-PanelOpen) -and -not $c.HasExited -and (Wait-Until { [Shelf]::Focus([Shelf]::Panel()) -eq [Shelf]::GetDlgItem([Shelf]::Panel(), $SEARCH) } 1000))
+    [void](Minimize-Panel)
     Send-Shelf ([Shelf]::Panel()) $WM_CLOSE
-    Check 'Tray: closing destroys the panel' (Wait-Until { Test-PanelGone })
+    Check 'Tray: closing a minimized panel destroys it' (Wait-Until { Test-PanelGone })
     Start-Sleep -Milliseconds 300
     Check 'Tray: app keeps running after close' (-not $c.HasExited)
     Send-Shelf ([Shelf]::Host()) $WM_COMMAND $CMD_OPEN

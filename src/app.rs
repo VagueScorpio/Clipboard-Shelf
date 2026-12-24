@@ -142,8 +142,8 @@ pub fn is_tray_mode() -> bool {
 }
 
 /// An owned window gets no taskbar button, so in tray mode the host owns the
-/// panel.
-pub fn panel_owner() -> HWND {
+/// password window. The panel has no owner, so it can be minimized to the taskbar.
+pub fn prompt_owner() -> HWND {
     if is_tray_mode() {
         HOST.get()
     } else {
@@ -332,6 +332,16 @@ unsafe extern "system" fn host_proc(
                 tray::CMD_SETTINGS => {
                     if open_panel() {
                         panel::open_settings();
+                    }
+                }
+                tray::CMD_IMPORT => {
+                    if open_panel() {
+                        panel::import_file();
+                    }
+                }
+                tray::CMD_EXPORT => {
+                    if open_panel() {
+                        panel::export_file();
                     }
                 }
                 tray::CMD_PAUSE_HOTKEYS => hotkeys::toggle_pause(),
